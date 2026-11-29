@@ -648,12 +648,48 @@ var immutableFields = map[string][]struct{ field, message string }{
 
 func immutableChange(kind string, current, candidate *unstructured.Unstructured) string {
 	want, got := normalize(candidate.Object["spec"]), normalize(current.Object["spec"])
+	if kind == fleet.KindDevice {
+		wanted, _ := want["identity"].(map[string]any)
+		live, _ := got["identity"].(map[string]any)
+		serial, _ := wanted["serial"].(string)
+		if _, supplied := wanted["systemUUID"]; !supplied && serial != "" && externallyOwnedUUID(current) {
+			delete(live, "systemUUID")
+		}
+	}
 	for _, f := range immutableFields[kind] {
 		if !reflect.DeepEqual(want[f.field], got[f.field]) {
 			return f.message
 		}
 	}
 	return ""
+}
+
+func externallyOwnedUUID(current *unstructured.Unstructured) bool {
+	external := false
+	for _, entry := range current.GetManagedFields() {
+		if entry.Subresource != "" {
+			continue
+		}
+		if entry.FieldsV1 == nil {
+			return false
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(entry.FieldsV1.GetRawBytes(), &fields); err != nil {
+			return false
+		}
+		_, owns, err := unstructured.NestedFieldNoCopy(fields, "f:spec", "f:identity", "f:systemUUID")
+		if err != nil {
+			return false
+		}
+		if !owns {
+			continue
+		}
+		if entry.Manager == FieldManager || entry.Manager == "" {
+			return false
+		}
+		external = true
+	}
+	return external
 }
 
 func normalize(v any) map[string]any {

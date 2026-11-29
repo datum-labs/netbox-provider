@@ -54,6 +54,39 @@ var _ = Describe("server-side apply field ownership", func() {
 		Expect(err).NotTo(HaveOccurred())
 	}
 
+	It("preserves an externally owned system UUID across serial-only reconciles", func() {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		const uuid = "a0000000-0000-4000-8000-000000000001"
+		var seed *unstructured.Unstructured
+		for _, candidate := range fixturePlan(h).Candidates {
+			if candidate.Kind == fleet.KindDevice && candidate.Name == deviceName {
+				seed = candidate.Object.DeepCopy()
+				break
+			}
+		}
+		Expect(seed).NotTo(BeNil())
+		initial := seed.DeepCopy()
+		Expect(unstructured.SetNestedField(initial.Object, uuid, "spec", "identity", "systemUUID")).To(Succeed())
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(initial), client.FieldOwner("example-inventory"))).To(Succeed())
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(seed), client.FieldOwner(plan.FieldManager))).To(Succeed())
+		Expect(otherApply(h, "example-inventory", map[string]any{"identity": map[string]any{"systemUUID": uuid}}, false)).To(Succeed())
+		uid := device(h).GetUID()
+		later(h, time.Hour)
+		h.server.Set(netbox.CollectionDevices, 1000, "asset_tag", "SYNTH-UPDATED")
+		later(h, 2*time.Hour)
+		result := device(h)
+		Expect(result.GetUID()).To(Equal(uid))
+		value, present, err := unstructured.NestedString(result.Object, "spec", "identity", "systemUUID")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(present).To(BeTrue())
+		Expect(value).To(Equal(uuid))
+		tag, _, err := unstructured.NestedString(result.Object, "spec", "assetTag")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tag).To(Equal("SYNTH-UPDATED"))
+		later(h, 3*time.Hour)
+		Expect(h.source().Status.Plan.Unchanged).To(Equal(int32(19)))
+	})
+
 	It("records netbox-provider as the apply manager of exactly the fields it writes", func() {
 		h := created()
 		for _, kind := range fleet.WriteKinds {
