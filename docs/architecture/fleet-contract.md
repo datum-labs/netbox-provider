@@ -61,6 +61,12 @@ not missing identity, so that Device is deferred and only its claim is
 created. envtest proves the vendored CRD admits the marker and rejects it with
 a serial, without a reason, set false, or with a BMC.
 
+For a serial-only import, Fleet may also hold a system UUID owned by another
+field manager. The planner excludes only that UUID from the immutable-field
+comparison; it never copies it into an apply or claims ownership. A different
+serial or any other identity change still quarantines the Device. Missing or
+shared UUID ownership is not sufficient to enable this exception.
+
 ## Correlation is this controller's metadata
 
 Fleet ignores labels and annotations, so the link to NetBox lives there, under
