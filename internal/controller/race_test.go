@@ -8,6 +8,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -38,6 +39,60 @@ var _ = Describe("another writer between plan and apply", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: name}, obj)).To(Succeed())
 		return obj
 	}
+
+	DescribeTable("holds an unconfirmed create across restart without releasing fields", func(raced bool) {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		if raced {
+			once(h, fleet.KindRack, rackName, func() {
+				operator := fleetObject(fleet.KindRack, h.namespace, rackName, map[string]any{"displayName": "Example Rack 01", "facilityRef": map[string]any{"name": testFacility}})
+				Expect(k8sClient.Create(ctx, operator, client.FieldOwner("example-operator"))).To(Succeed())
+			})
+		}
+		h.recorder.afterApply = func(kind, name string, obj metav1.Object) error { obj.SetManagedFields(nil); return nil }
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(Equal([]string{fleet.KindRack + "/" + rackName}))
+		Expect(h.source().Status.Plan.Created).To(BeZero())
+		Expect(condition(h.source(), ConditionReady).Status).To(Equal(metav1.ConditionUnknown))
+		rack := get(h, fleet.KindRack, rackName)
+		Expect(rack.GetAnnotations()[plan.AnnotationAppliedDigest]).To(Equal(plan.UnconfirmedCreateDigest))
+		h.recorder = &writeRecorder{}
+		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), Now: func() time.Time { return testNow.Add(time.Hour) }}
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(recordFor(h.source(), "dcim/racks/100", fleet.KindRack).Reason).To(Equal("UnconfirmedCreate"))
+		Expect(recordFor(h.source(), "dcim/devices/1000", fleet.KindDeviceClaim).Reason).To(Equal(plan.ReasonDependencyBlocked))
+		Expect(h.recorder.Applies()).NotTo(ContainElement(fleet.KindRack + "/" + rackName))
+		Expect(get(h, fleet.KindRack, rackName).GetResourceVersion()).To(Equal(rack.GetResourceVersion()))
+		Expect(h.source().Status.PendingReleases).To(BeEmpty())
+	}, Entry("raced merge", true), Entry("rightful create", false))
+
+	DescribeTable("withholds dependents on incomplete create confirmation", func(fault string) {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		calls := 0
+		h.recorder.afterApply = func(kind, name string, obj metav1.Object) error {
+			calls++
+			if calls == 2 {
+				Expect(name).To(Equal(rackName))
+				annotations := obj.GetAnnotations()
+				switch fault {
+				case "missing":
+					delete(annotations, plan.AnnotationAppliedDigest)
+				case "provisional":
+					annotations[plan.AnnotationAppliedDigest] = plan.UnconfirmedCreateDigest
+				case "unowned":
+					obj.SetManagedFields(nil)
+				}
+				obj.SetAnnotations(annotations)
+			}
+			return nil
+		}
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(calls).To(Equal(2))
+		Expect(h.source().Status.Plan.Created).To(BeZero())
+		Expect(condition(h.source(), ConditionReady).Status).To(Equal(metav1.ConditionUnknown))
+	}, Entry("missing final digest", "missing"), Entry("still provisional", "provisional"), Entry("missing ownership", "unowned"))
 
 	It("releases every field it applied to a record another writer created, and adopts nothing", func() {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
@@ -169,6 +224,107 @@ var _ = Describe("another writer between plan and apply", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.recorder.Applies()[applies:]).NotTo(ContainElement(fleet.KindRack + "/" + rackName))
 		Expect(recordFor(h.source(), "dcim/racks/100", "Rack").Reason).To(Equal(plan.ReasonNameConflict))
+	})
+
+	DescribeTable("stops the pass and recomputes after an unverified existing-record apply", func(fault string) {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		h.server.Set(netbox.CollectionRacks, 100, "u_height", 44)
+		h.server.Set(netbox.CollectionDevices, 1000, "asset_tag", "SYNTH-CHANGED")
+		start := len(h.recorder.Applies())
+		switch fault {
+		case "before commit":
+			h.recorder.applyError = func(kind, name string) error { return apierrors.NewTimeoutError("synthetic timeout", 1) }
+		case "after commit", "missing version":
+			h.recorder.afterApply = func(kind, name string, obj metav1.Object) error {
+				if fault == "missing version" {
+					obj.SetResourceVersion("")
+					return nil
+				}
+				return apierrors.NewTimeoutError("synthetic timeout", 1)
+			}
+		case "same UID, new version":
+			once(h, fleet.KindRack, rackName, func() {
+				rack := get(h, fleet.KindRack, rackName)
+				annotations := rack.GetAnnotations()
+				annotations["example.org/review"] = "changed"
+				rack.SetAnnotations(annotations)
+				Expect(k8sClient.Update(ctx, rack)).To(Succeed())
+			})
+		}
+		h.r.Now = func() time.Time { return testNow.Add(time.Hour) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		key := fleet.KindRack + "/" + rackName
+		Expect(h.recorder.Applies()[start:]).To(Equal([]string{key}))
+		Expect(h.source().Status.Plan.Updated).To(BeZero())
+		Expect(condition(h.source(), ConditionReady).Status).To(Equal(metav1.ConditionUnknown))
+		h.recorder.afterApply, h.recorder.applyError, h.recorder.beforeApply = nil, nil, nil
+		committed := fault == "after commit" || fault == "missing version"
+		if !committed {
+			height, _, _ := unstructured.NestedInt64(get(h, fleet.KindRack, rackName).Object, "spec", "heightUnits")
+			Expect(height).NotTo(Equal(int64(44)))
+			h.server.Set(netbox.CollectionRacks, 100, "u_height", 45)
+		}
+		h.r.Now = func() time.Time { return testNow.Add(2 * time.Hour) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		if committed {
+			Expect(h.recorder.Applies()[start+1:]).NotTo(ContainElement(key))
+		} else {
+			height, _, _ := unstructured.NestedInt64(get(h, fleet.KindRack, rackName).Object, "spec", "heightUnits")
+			Expect(height).To(Equal(int64(45)))
+		}
+	}, Entry("timeout before commit", "before commit"), Entry("timeout after commit", "after commit"), Entry("incomplete successful response", "missing version"), Entry("new revision after observation", "same UID, new version"))
+
+	It("holds every pending release without Fleet writes in Observe, and stops Create on the first uncertain release", func() {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		source := h.source()
+		source.Spec.Mode = netboxv1alpha1.SourceModeObserve
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		for _, target := range []struct{ kind, name string }{{fleet.KindRack, rackName}, {fleet.KindDevice, plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)}} {
+			obj := get(h, target.kind, target.name)
+			source.Status.PendingReleases = append(source.Status.PendingReleases, netboxv1alpha1.PendingRelease{Kind: target.kind, Name: target.name, Namespace: h.namespace, UID: string(obj.GetUID()), Since: metav1.NewTime(testNow)})
+		}
+		Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+		start := len(h.recorder.Applies())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(start))
+		source = h.source()
+		Expect(source.Status.PendingReleases).To(HaveLen(2))
+		source.Spec.Mode = netboxv1alpha1.SourceModeCreate
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		for _, fault := range []string{"missing UID", "missing managedFields", "unreadable managedFields"} {
+			reads := 0
+			h.recorder.afterGet = func(obj client.Object) {
+				reads++
+				switch fault {
+				case "missing UID":
+					obj.SetUID("")
+				case "missing managedFields":
+					obj.SetManagedFields(nil)
+				default:
+					Expect(unstructured.SetNestedField(obj.(*unstructured.Unstructured).Object, []any{map[string]any{"manager": "example-operator"}}, "metadata", "managedFields")).To(Succeed())
+				}
+			}
+			_, err = h.reconcile()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reads).To(Equal(1), fault)
+			Expect(h.recorder.Applies()).To(HaveLen(start), fault)
+			Expect(h.source().Status.PendingReleases).To(HaveLen(2), fault)
+			Expect(condition(h.source(), ConditionReady).Status).To(Equal(metav1.ConditionUnknown))
+		}
+		h.recorder.afterGet = nil
+		h.recorder.applyError = func(kind, name string) error { return apierrors.NewTimeoutError("synthetic timeout", 1) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()[start:]).To(Equal([]string{fleet.KindRack + "/" + rackName}))
+		Expect(h.source().Status.PendingReleases).To(HaveLen(2))
+		Expect(condition(h.source(), ConditionReady).Status).To(Equal(metav1.ConditionUnknown))
 	})
 
 	It("never applies an update to a record replaced after it was observed", func() {

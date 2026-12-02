@@ -34,6 +34,7 @@ type Server struct {
 	data     map[string][]map[string]any
 	pageSize int
 	failWith map[string]int
+	schema   []byte
 	// acceptOnly, when set, is the only Authorization header accepted.
 	acceptOnly string
 	requests   atomic.Int32
@@ -93,6 +94,12 @@ func New(data map[string][]map[string]any) *Server {
 // URL returns the installation root including the prefix.
 func (s *Server) RootURL() string { return s.URL + Prefix }
 
+func (s *Server) SetSchema(data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.schema = append([]byte(nil), data...)
+}
+
 // Requests returns the number of requests served.
 func (s *Server) Requests() int { return int(s.requests.Load()) }
 
@@ -131,6 +138,16 @@ func (s *Server) Set(collection string, id int, field string, value any) {
 }
 
 // Add appends a record to a collection.
+func (s *Server) Unset(collection string, id int, field string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, row := range s.data[collection] {
+		if int(row["id"].(float64)) == id {
+			delete(row, field)
+		}
+	}
+}
+
 func (s *Server) Add(collection string, record map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -156,6 +173,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	collection := strings.Trim(strings.TrimPrefix(r.URL.Path, Prefix+"/api/"), "/")
+	if collection == "schema" && s.schema != nil {
+		if s.failWith[collection] != 0 {
+			w.WriteHeader(s.failWith[collection])
+			return
+		}
+		_, _ = w.Write(s.schema)
+		return
+	}
 	records, ok := s.data[collection]
 	if !ok || !strings.HasPrefix(r.URL.Path, Prefix+"/api/") {
 		http.NotFound(w, r)

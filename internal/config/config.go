@@ -52,6 +52,12 @@ type NetBoxSourceOperator struct {
 
 // FleetConfig configures the Fleet inventory API this controller writes to.
 type FleetConfig struct {
+	PhysicalSourceID          string `json:"physicalSourceID,omitempty"`
+	PhysicalSourceURL         string `json:"physicalSourceURL,omitempty"`
+	PhysicalSiteID            int64  `json:"physicalSiteID,omitempty"`
+	PhysicalTargetNamespace   string `json:"physicalTargetNamespace,omitempty"`
+	PhysicalSchemaSHA256      string `json:"physicalSchemaSHA256,omitempty"`
+	PhysicalFleetSchemaSHA256 string `json:"physicalFleetSchemaSHA256,omitempty"`
 	// KubeconfigPath points at the Milo provider project control plane that
 	// serves fleet.datumapis.com inventory. When empty, the controller's own
 	// API server is used, which suits local development with the vendored

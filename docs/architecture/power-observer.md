@@ -1,0 +1,9 @@
+# Offline installed-power observer
+
+Malformed UTF-8 bytes and unpaired Unicode surrogate escapes invalidate the entire observation before it can yield a report. A genuine replacement character (U+FFFD) in a panel name is preserved.
+
+`go run ./cmd/power-observe -schema-sha256 "$REVIEWED_SCHEMA" -projection-sha256 "$REVIEWED_PROJECTION"` reads one scoped JSON observation from stdin and emits only counts by collection, decision and bounded reason. The CLI needs no token, kubeconfig or network. The [opt-in controller profile](physical-reconciliation.md) reuses its row comparator, with separate source and Fleet qualification. No observer output is an apply payload, a verified panel relationship or evidence of electrical capacity.
+
+Supply `Profile` (`Version`, `SchemaSHA256`, `ProjectionSHA256`), `SourceComplete`, `FleetListsComplete`, and the `Panels`, `Feeds`, `Ports`, `Outlets` arrays. The trusted read-side collector must qualify the source version and serializer, attest the actual schema/projection digests and completeness of pagination and authorized Fleet lists. The observer compares those attestations to separately supplied pins; it does **not** perform collection or qualify a live server. Do not store production observations. An absent collection is not an empty list. Reports with `Complete: false` exit nonzero; inspect all reason counts even on a complete observation.
+
+`internal/powerobserve.Plan` retains source IDs and typed declarations only in memory. It joins feed→panel and outlet→same-device inlet by ID. Missing, explicit nullable null, and invalid (including zero wattage) are distinct. One incomplete component withholds its device projection. A null marks an unset declaration, never an instruction to mutate. The source-only report does not allocate target UIDs, verify facilities or authorize a write. Regression: `go test ./internal/powerobserve ./cmd/power-observe`.

@@ -11,7 +11,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	netboxv1alpha1 "go.miloapis.com/netbox-provider/api/v1alpha1"
 	"go.miloapis.com/netbox-provider/internal/fleet"
@@ -55,6 +57,60 @@ var _ = Describe("Cable references in status", func() {
 		return h
 	}
 	at := func(h *harness, d time.Duration) { h.r.Now = func() time.Time { return testNow.Add(d) } }
+
+	DescribeTable("does not finalize a staged Device after an unverified write", func(missingVersion bool) {
+		h := withInstanceIDs()
+		start := len(h.recorder.Applies())
+		h.recorder.afterApply = func(kind, name string, response metav1.Object) error {
+			if missingVersion && kind == fleet.KindDevice && name == deviceName {
+				response.SetResourceVersion("")
+			}
+			if !missingVersion && kind == fleet.KindCable && name == cableName {
+				return apierrors.NewTimeoutError("synthetic lost reply", 1)
+			}
+			return nil
+		}
+		at(h, time.Hour)
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		source := h.source()
+		Expect(condition(source, ConditionReady).Status).To(Equal(metav1.ConditionUnknown))
+		Expect(recordFor(source, "dcim/devices/1000", fleet.KindDevice).State).To(Equal(netboxv1alpha1.RecordStateUpdate))
+		writes := h.recorder.Applies()[start:]
+		stoppedAt := fleet.KindCable + "/" + cableName
+		if missingVersion {
+			stoppedAt = fleet.KindDevice + "/" + deviceName
+		}
+		Expect(writes[len(writes)-1]).To(Equal(stoppedAt))
+	}, Entry("interim reply has no version", true), Entry("Cable reply timed out after commit", false))
+
+	It("rejects a final Device write if its interim version changed during the Cable write", func() {
+		h := withInstanceIDs()
+		h.recorder.afterApply = func(kind, name string, response metav1.Object) error {
+			if kind != fleet.KindCable || name != cableName {
+				return nil
+			}
+			device := &unstructured.Unstructured{}
+			device.SetGroupVersionKind(fleet.GVK(fleet.KindDevice))
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: deviceName}, device)).To(Succeed())
+			annotations := device.GetAnnotations()
+			annotations["example.org/review"] = "interim-reviewed"
+			device.SetAnnotations(annotations)
+			Expect(k8sClient.Update(ctx, device)).To(Succeed())
+			return nil
+		}
+		at(h, time.Hour)
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		source := h.source()
+		Expect(condition(source, ConditionReady).Reason).To(Equal(ReasonApplyUncertain))
+		Expect(recordFor(source, "dcim/devices/1000", fleet.KindDevice).State).To(Equal(netboxv1alpha1.RecordStateUpdate))
+		h.recorder.afterApply = nil
+		at(h, 2*time.Hour)
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(recordFor(h.source(), "dcim/devices/1000", fleet.KindDevice).State).To(Equal(netboxv1alpha1.RecordStateUpdated))
+	})
 
 	It("is True with zero gauges when every Cable names components its Device has", func() {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)

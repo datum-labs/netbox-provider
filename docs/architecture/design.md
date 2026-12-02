@@ -155,8 +155,11 @@ three the device is `Unresolved`, never placed by inference.
    claims, devices and cables, each after what it references, as described in
    [Writes](#writes-server-side-apply). A definite rejection quarantines the
    record. Any other error makes the outcome unknown: `Applied=Unknown`,
-   `Ready=Unknown`, its dependents are skipped, and the next reconcile
-   re-observes Fleet before retrying. In `Observe` mode, `Applied=False` with
+   `Ready=Unknown`, and no further Fleet writes are made that pass, including
+   unrelated updates and staged finalization. An unverified pending release
+   also stops later releases and plan writes. The next reconcile reads NetBox,
+   lists Fleet and builds a new plan; it never replays the old payload.
+   In `Observe` mode, `Applied=False` with
    reason `ObserveOnly` and counts of what would be created and updated, and
    no write call is made.
 7. **Summarize.** `Ready=True` only when configuration, NetBox and Fleet were
@@ -467,7 +470,34 @@ its Device, by a spec update, and by a no-op reconcile.
 | This source's labels, but not applied by `netbox-provider` | `Quarantined/NotApplyOwned`; never adopted. |
 | Applied by `netbox-provider`, and an immutable field would change | `Quarantined/ImmutableChanged`; no call is made. A Device's `identity` and `claimRef`, and a claim's `placement` and `lifecycle`, are immutable in Fleet; for example, "hardware identity changed in NetBox; ... a hardware swap is a new Device". A record is never deleted and recreated. Other rejections Fleet makes are quarantined with its message. |
 | Applied by `netbox-provider`, last applied digest and values equal | `Unchanged`; nothing is sent. |
-| Applied by `netbox-provider`, otherwise | `Update`: the plan is re-applied, preconditioned on the observed UID. A record deleted or replaced since observation fails that precondition, nothing is written, and the outcome is `Unknown` until the next observation. A field another manager now owns is an apply conflict: `Quarantined/ApplyConflict`, naming the manager and field paths. |
+| Applied by `netbox-provider`, otherwise | `Update`: apply with both the UID and resourceVersion observed during planning. A stale revision or replacement stops this pass. A field ownership conflict is `Quarantined/ApplyConflict`, naming the manager and field paths. |
+
+The final Device update uses the resourceVersion returned by its successful
+interim update, not a fresh GET that would authorize an old payload against a
+newer revision. An interim alone is not counted as an updated Device. Release
+applies also require both UID and resourceVersion: the create response supplies
+them for immediate release; a pending release rechecks UID and ownership on a
+fresh read before attempting the release at that version. These update guards
+do not grant create authority for physical projection onto absent records.
+
+Legacy create uses two non-forced applies because applying an absent name is
+not create-only. The first carries `unconfirmed-create` instead of the final
+applied digest. Only its immediate response can authorize the second apply:
+it must carry UID, resourceVersion, readable managed fields, and this manager's
+ownership of the provisional digest without a foreign writer. Confirmation
+uses that exact UID and version. Its response must show the final digest and
+the provider's ownership of that annotation. Only then is the record counted as created
+and usable by dependents. A verified raced merge follows the release path;
+missing ownership evidence never authorizes release. If a crash or incomplete
+reply leaves the provisional digest in Fleet, subsequent reconciles quarantine
+the record rather than infer who created it, even when it looks solely ours.
+This can strand a rightful create for operator review; there is no automatic
+adoption or cleanup, new journal, or retrospective proof for legacy records.
+Do not mix old and new Create-mode writers: old binaries treat the provisional
+marker as ordinary drift. Before rollback, deny and drain all writers, inventory
+provisional records for operator review, and keep older binaries read-only.
+A pending release whose read lacks identity or readable ownership remains
+pending and stops the pass, including other queued releases.
 
 A claim and its Device move together: if either is blocked, the other is not
 written either.

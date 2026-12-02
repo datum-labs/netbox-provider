@@ -92,9 +92,9 @@ type Candidate struct {
 	Reason    string
 	Message   string
 	DependsOn []string
-	// ExistingUID is the UID of the record an Update applies to. The apply
-	// carries it as a precondition, so it never lands on a replacement.
+	// ExistingUID and ExistingRV bind an Update to the exact observation.
 	ExistingUID types.UID
+	ExistingRV  string
 	// Interim, when set, is applied before Object. It is a Device Update that
 	// keeps the components whose IDs Object drops while existing Cables in
 	// Holders still name them. Object is applied only after every holder is
@@ -228,7 +228,15 @@ func Build(in Input) *Plan {
 	catalogKind := func(c *Candidate) bool { return c.Kind == fleet.KindManufacturer || c.Kind == fleet.KindDeviceType }
 	b.reconcile(catalogKind)
 	b.attachDeviceTypes()
+	b.preparePhysical()
 	b.reconcile(func(c *Candidate) bool { return !catalogKind(c) })
+	if in.Snapshot.Physical != nil {
+		for _, candidate := range b.plan.Candidates {
+			if candidate.Action == ActionCreate {
+				candidate.Action, candidate.Reason, candidate.Message = ActionUnresolved, physicalReason, "the physical profile does not create records"
+			}
+		}
+	}
 	for c := range b.rebound {
 		if c.Action != ActionQuarantined {
 			c.Action, c.Reason, c.Message = ActionQuarantined, ReasonImmutableChanged, deviceTypeReboundMessage
@@ -237,6 +245,7 @@ func Build(in Input) *Plan {
 	b.collisions()
 	b.propagate()
 	b.interims()
+	b.propagate()
 	b.retained()
 	return b.plan
 }
@@ -572,6 +581,7 @@ func (b *builder) reconcile(include func(*Candidate) bool) {
 			c.Action, c.Reason, c.Message = Compare(current, c.Object)
 			if c.Action == ActionUpdate {
 				c.ExistingUID = current.GetUID()
+				c.ExistingRV = current.GetResourceVersion()
 			}
 			if note != "" && c.Action != ActionQuarantined {
 				c.Message = strings.TrimPrefix(c.Message+"; "+note, "; ")
@@ -594,6 +604,9 @@ func (b *builder) reconcile(include func(*Candidate) bool) {
 // a field this controller owns differs. Fields and map-list items other
 // managers added are not differences; see covers.
 func Compare(current, candidate *unstructured.Unstructured) (Action, string, string) {
+	if current.GetAnnotations()[AnnotationAppliedDigest] == UnconfirmedCreateDigest {
+		return ActionQuarantined, "UnconfirmedCreate", "the original create was not confirmed; neither adoption nor release is authorized; operator review required"
+	}
 	want, _ := KeyOf(candidate)
 	got, ok := KeyOf(current)
 	if !ok || got != want {
@@ -1020,13 +1033,18 @@ func (b *builder) interims() {
 				}
 			}
 			if waits {
-				keep = append(keep, writtenComponent(comp))
+				part, ok := retainedComponent(current, asMap(comp), id)
+				if !ok {
+					c.Action, c.Reason, c.Message = ActionUnresolved, ReasonDependencyBlocked, "cannot prove ownership of the component fields retained for a staged cable move"
+					break
+				}
+				keep = append(keep, part)
 			}
 		}
 		if len(stranded) > 0 {
 			c.Message = strings.TrimPrefix(c.Message+"; "+fmt.Sprintf("existing Cables %s, which this plan does not write, still name components this update removes", strings.Join(sortedKeys(stranded), ", ")), "; ")
 		}
-		if len(keep) == 0 {
+		if len(keep) == 0 || c.Action != ActionUpdate {
 			continue
 		}
 		if len(planned)+len(keep) > maxComponents {
@@ -1039,16 +1057,38 @@ func (b *builder) interims() {
 	}
 }
 
-// writtenComponent returns the fields of an existing component that this
-// controller writes, so an interim apply never claims another writer's field.
-func writtenComponent(v any) any {
-	var c fleet.Component
-	data, _ := json.Marshal(v)
-	_ = json.Unmarshal(data, &c)
-	out := map[string]any{}
-	data, _ = json.Marshal(c)
-	_ = json.Unmarshal(data, &out)
-	return out
+func retainedComponent(current *unstructured.Unstructured, live map[string]any, id string) (map[string]any, bool) {
+	selector, _ := json.Marshal(map[string]string{"id": id})
+	var found bool
+	var component map[string]any
+	for _, entry := range current.GetManagedFields() {
+		if entry.Manager != FieldManager || entry.Subresource != "" {
+			continue
+		}
+		if found || entry.Operation != metav1.ManagedFieldsOperationApply || entry.APIVersion != current.GetAPIVersion() || entry.FieldsType != "FieldsV1" || entry.FieldsV1 == nil {
+			return nil, false
+		}
+		found = true
+		var fields map[string]any
+		if json.Unmarshal(entry.FieldsV1.GetRawBytes(), &fields) != nil {
+			return nil, false
+		}
+		item := asMap(asMap(asMap(fields["f:spec"])["f:components"])["k:"+string(selector)])
+		if len(item) == 0 {
+			return nil, false
+		}
+		for _, key := range []string{"id", "name", "type"} {
+			if item["f:"+key] == nil {
+				return nil, false
+			}
+		}
+		value, ok := ownedValue(live, item)
+		if !ok {
+			return nil, false
+		}
+		component = asMap(value)
+	}
+	return component, component != nil
 }
 
 func asMap(v any) map[string]any {

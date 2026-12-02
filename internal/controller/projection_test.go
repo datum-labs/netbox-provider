@@ -1,0 +1,290 @@
+package controller
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	api "go.miloapis.com/netbox-provider/api/v1alpha1"
+	"go.miloapis.com/netbox-provider/internal/fleet"
+	"go.miloapis.com/netbox-provider/internal/netbox"
+	"go.miloapis.com/netbox-provider/internal/plan"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+)
+
+func startReviewedProjectionEnvironment() {
+	candidate := filepath.Join("..", "..", "test", "fleet", "review-candidate", "fleet.datumapis.com.yaml")
+	manifest, err := os.ReadFile(candidate)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(fmt.Sprintf("%x", sha256.Sum256(manifest))).To(Equal("e38954265ea45d6ea1b7539fae68e4462c55663d1744fe7d8964708b43271f06"))
+	server := &envtest.Environment{UseExistingCluster: new(false), CRDDirectoryPaths: []string{candidate, filepath.Join("..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
+	previousConfig, previousClient := cfg, k8sClient
+	cfg, err = server.Start()
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() { cfg, k8sClient = previousConfig, previousClient; Expect(server.Stop()).To(Succeed()) })
+	k8sClient, err = client.New(cfg, client.Options{Scheme: testScheme})
+	Expect(err).NotTo(HaveOccurred())
+}
+
+func ownsPhysicalField(obj *unstructured.Unstructured, manager string, path ...string) bool {
+	for _, entry := range obj.GetManagedFields() {
+		if entry.Manager != manager || entry.Subresource != "" {
+			continue
+		}
+		var fields map[string]any
+		Expect(json.Unmarshal(entry.FieldsV1.GetRawBytes(), &fields)).To(Succeed())
+		_, found, err := unstructured.NestedFieldNoCopy(fields, path...)
+		Expect(err).NotTo(HaveOccurred())
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+func syntheticProfile(h *harness) {
+	schemas := map[string]any{}
+	for name, keys := range map[string]string{"Device": "site location rack status", "Location": "site parent", "Rack": "site location", "Cable": "length length_unit color a_terminations b_terminations status", "FrontPort": "label device", "RearPort": "label device", "PowerPort": "device maximum_draw allocated_draw", "PowerOutlet": "device power_port feed_leg", "PowerFeed": "rack power_panel type phase max_utilization status", "PowerPanel": "site name location"} {
+		props := map[string]any{}
+		for _, key := range strings.Fields(keys) {
+			props[key] = map[string]any{"type": "string"}
+		}
+		if name == "Cable" {
+			props["length_unit"] = map[string]any{"properties": map[string]any{"value": map[string]any{"enum": []string{"m"}}}}
+		}
+		schemas[name] = map[string]any{"properties": props}
+	}
+	data, err := json.Marshal(map[string]any{"info": map[string]any{"version": "4.4.0"}, "components": map[string]any{"schemas": schemas}})
+	Expect(err).NotTo(HaveOccurred())
+	h.server.SetSchema(data)
+	h.r.PhysicalSchemaSHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+	schemas = map[string]any{}
+	for _, plural := range []string{"cables", "devices", "powerfeeds"} {
+		crd := &unstructured.Unstructured{}
+		crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: plural + "." + fleet.Group}, crd)).To(Succeed())
+		versions, _, _ := unstructured.NestedSlice(crd.Object, "spec", "versions")
+		for _, raw := range versions {
+			version := raw.(map[string]any)
+			if version["name"] == fleet.Version {
+				spec, _, _ := unstructured.NestedMap(version, "schema", "openAPIV3Schema", "properties", "spec")
+				schemas[plural] = spec
+			}
+		}
+	}
+	data, err = json.Marshal(schemas)
+	Expect(err).NotTo(HaveOccurred())
+	h.r.PhysicalFleetSchemaSHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+	h.r.PhysicalSourceID = testSystem
+	h.r.PhysicalSourceURL = h.server.RootURL()
+	h.r.PhysicalTargetNamespace = h.namespace
+	h.r.PhysicalSiteID = 1
+}
+
+var _ = Describe("qualified physical projection", func() {
+	It("uses the live reader, compares Observe and Create, preserves sibling ownership and converges", func() {
+		startReviewedProjectionEnvironment()
+		h := newHarness().withSourceAndToken(api.SourceModeCreate)
+		src := h.source()
+		src.Spec.Scope.SiteIDs = []int64{1}
+		Expect(k8sClient.Update(ctx, src)).To(Succeed())
+		fixture, err := netboxSnapshot(h)
+		h.server.Set(netbox.CollectionLocations, 10, "parent", nil)
+		Expect(err).NotTo(HaveOccurred())
+		for _, row := range fixture.Cables {
+			if row.ID != 5000 {
+				h.server.Remove(netbox.CollectionCables, int(row.ID))
+			}
+		}
+		h.server.Set(netbox.CollectionCables, 5000, "length", "1.500")
+		h.server.Set(netbox.CollectionCables, 5000, "length_unit", map[string]any{"value": "m"})
+		h.server.Set(netbox.CollectionCables, 5000, "color", "AABBCC")
+		for _, id := range []int{6001, 6002} {
+			h.server.Remove(netbox.CollectionPowerFeeds, id)
+		}
+		h.server.Set(netbox.CollectionPowerFeeds, 6000, "type", map[string]any{"value": "primary"})
+		h.server.Set(netbox.CollectionPowerFeeds, 6000, "max_utilization", 80)
+		for _, collection := range []string{netbox.CollectionFrontPorts, netbox.CollectionRearPorts, netbox.CollectionPowerPorts, netbox.CollectionPowerOutlets} {
+			for _, row := range fixture.Components[collection] {
+				switch collection {
+				case netbox.CollectionPowerPorts:
+					h.server.Set(collection, int(row.ID), "maximum_draw", 90)
+					h.server.Set(collection, int(row.ID), "allocated_draw", 40)
+				case netbox.CollectionPowerOutlets:
+					h.server.Set(collection, int(row.ID), "feed_leg", map[string]any{"value": "B"})
+				default:
+					h.server.Set(collection, int(row.ID), "label", "Example jack")
+				}
+			}
+		}
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		base := len(h.recorder.Applies())
+		Expect(base).To(BeNumerically(">", 0))
+		feed := h.list(fleet.KindPowerFeed)[0]
+		externalPanel := map[string]any{"name": "example-declared-panel", "uid": "example-unverified-uid"}
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(fleetObject(fleet.KindPowerFeed, h.namespace, feed.GetName(), map[string]any{"panelRef": externalPanel})), client.FieldOwner("example-panel-writer"))).To(Succeed())
+		var taggedDevice, taggedComponent string
+		for _, device := range h.list(fleet.KindDevice) {
+			rows, _, _ := unstructured.NestedSlice(device.Object, "spec", "components")
+			for _, item := range rows {
+				part := item.(map[string]any)
+				if part["type"] != "PowerInlet" {
+					continue
+				}
+				taggedDevice, taggedComponent = device.GetName(), part["id"].(string)
+				tag := fleetObject(fleet.KindDevice, h.namespace, taggedDevice, map[string]any{"components": []any{map[string]any{"id": taggedComponent, "assetTag": "EXAMPLE-SIBLING"}}})
+				Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(tag), client.FieldOwner("example-layout"))).To(Succeed())
+				break
+			}
+			if taggedDevice != "" {
+				break
+			}
+		}
+		Expect(taggedDevice).NotTo(BeEmpty())
+		syntheticProfile(h)
+		src = h.source()
+		src.Spec.Mode = api.SourceModeObserve
+		Expect(k8sClient.Update(ctx, src)).To(Succeed())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(base))
+		Expect(h.source().Status.Plan.Update).To(BeNumerically(">", 0), "%+v", h.source().Status.Records)
+		src = h.source()
+		src.Spec.Mode = api.SourceModeCreate
+		Expect(k8sClient.Update(ctx, src)).To(Succeed())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		cables := h.list(fleet.KindCable)
+		Expect(cables).To(HaveLen(1))
+		cable := cables[0]
+		spec := cable.Object["spec"].(map[string]any)
+		Expect(spec).To(HaveKeyWithValue("color", "aabbcc"))
+		Expect(spec).To(HaveKeyWithValue("length", map[string]any{"value": "1.5", "unit": "m"}))
+		feeds := h.list(fleet.KindPowerFeed)
+		Expect(feeds).To(HaveLen(1))
+		Expect(feeds[0].Object["spec"]).To(HaveKeyWithValue("designation", "Primary"))
+		Expect(feeds[0].Object["spec"]).To(HaveKeyWithValue("panelRef", externalPanel))
+		Expect(ownsPhysicalField(&feeds[0], "example-panel-writer", "f:spec", "f:panelRef", "f:uid")).To(BeTrue())
+		Expect(ownsPhysicalField(&feeds[0], plan.FieldManager, "f:spec", "f:panelRef")).To(BeFalse())
+		parts := []any{}
+		for _, device := range h.list(fleet.KindDevice) {
+			rows, _, _ := unstructured.NestedSlice(device.Object, "spec", "components")
+			parts = append(parts, rows...)
+			if device.GetName() == taggedDevice {
+				Expect(rows).To(ContainElement(SatisfyAll(HaveKeyWithValue("id", taggedComponent), HaveKeyWithValue("assetTag", "EXAMPLE-SIBLING"), HaveKeyWithValue("maximumDrawW", int64(90)))))
+				for _, entry := range device.GetManagedFields() {
+					if entry.Manager == "example-layout" {
+						Expect(string(entry.FieldsV1.GetRawBytes())).To(ContainSubstring("f:assetTag"))
+						Expect(string(entry.FieldsV1.GetRawBytes())).NotTo(ContainSubstring("f:maximumDrawW"))
+					}
+				}
+			}
+		}
+		for field, value := range map[string]any{"label": "Example jack", "maximumDrawW": int64(90), "allocatedDrawW": int64(40), "feedLeg": "B"} {
+			Expect(parts).To(ContainElement(HaveKeyWithValue(field, value)), field)
+		}
+		n := len(h.recorder.Applies())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(n))
+		h.server.Set(netbox.CollectionPowerPorts, 3000, "maximum_draw", nil)
+		h.server.Set(netbox.CollectionPowerPorts, 3000, "allocated_draw", nil)
+		for _, rack := range []map[string]any{{"id": 999999}, {"id": 100, "site": map[string]any{"id": 2}}} {
+			h.server.Set(netbox.CollectionPowerPorts, 3000, "device", map[string]any{"id": 1000, "rack": rack})
+			_, err = h.reconcile()
+			Expect(err).To(HaveOccurred())
+			Expect(h.recorder.Applies()).To(HaveLen(n))
+			stored := h.list(fleet.KindDevice)
+			var retained []any
+			for _, device := range stored {
+				if device.GetLabels()[plan.LabelID] == "1000" {
+					retained, _, _ = unstructured.NestedSlice(device.Object, "spec", "components")
+				}
+			}
+			Expect(retained).To(ContainElement(SatisfyAll(HaveKeyWithValue("maximumDrawW", int64(90)), HaveKeyWithValue("allocatedDrawW", int64(40)))))
+		}
+		h.server.Set(netbox.CollectionPowerPorts, 3000, "device", map[string]any{"id": 1000})
+		for _, status := range []any{map[string]any{"value": "planned"}, nil} {
+			h.server.Set(netbox.CollectionDevices, 1000, "status", status)
+			if status == nil {
+				h.server.Unset(netbox.CollectionDevices, 1000, "status")
+			}
+			_, err = h.reconcile()
+			Expect(err).To(HaveOccurred())
+			Expect(h.recorder.Applies()).To(HaveLen(n))
+			for _, device := range h.list(fleet.KindDevice) {
+				if device.GetLabels()[plan.LabelID] == "1000" {
+					rows, _, _ := unstructured.NestedSlice(device.Object, "spec", "components")
+					Expect(rows).To(ContainElement(HaveKeyWithValue("maximumDrawW", int64(90))))
+				}
+			}
+		}
+		h.server.Set(netbox.CollectionDevices, 1000, "status", map[string]any{"value": "active"})
+		h.server.Set(netbox.CollectionPowerPorts, 3000, "maximum_draw", 90)
+		h.server.Set(netbox.CollectionPowerPorts, 3000, "allocated_draw", 40)
+		h.server.Set(netbox.CollectionRacks, 100, "location", map[string]any{"id": 10, "site": map[string]any{"id": 2}})
+		_, err = h.reconcile()
+		Expect(err).To(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(n))
+		h.server.Set(netbox.CollectionRacks, 100, "location", map[string]any{"id": 10})
+		originalPin := h.r.PhysicalFleetSchemaSHA256
+		h.r.PhysicalFleetSchemaSHA256 = strings.Repeat("0", 64)
+		_, err = h.reconcile()
+		Expect(err).To(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(n))
+		h.r.PhysicalFleetSchemaSHA256 = originalPin
+		h.server.Set(netbox.CollectionPowerOutlets, 3100, "power_port", map[string]any{"id": 3010, "device": map[string]any{"id": 1000}})
+		_, err = h.reconcile()
+		Expect(err).To(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(n))
+		h.server.Set(netbox.CollectionPowerOutlets, 3100, "power_port", map[string]any{"id": 3010})
+		h.server.Set(netbox.CollectionCables, 5000, "color", "invalid")
+		_, err = h.reconcile()
+		Expect(err).To(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(n))
+		h.server.Set(netbox.CollectionCables, 5000, "color", nil)
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		cable = h.list(fleet.KindCable)[0]
+		Expect(cable.Object["spec"]).NotTo(HaveKey("color"))
+		Expect(cable.Object["spec"]).To(HaveKey("length"))
+		competing := fleetObject(fleet.KindCable, h.namespace, cable.GetName(), map[string]any{"color": "112233"})
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(competing), client.FieldOwner("example-layout"))).To(Succeed())
+		h.server.Set(netbox.CollectionCables, 5000, "color", "112233")
+		cable = h.list(fleet.KindCable)[0]
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.list(fleet.KindCable)[0].GetResourceVersion()).To(Equal(cable.GetResourceVersion()))
+		Expect(recordFor(h.source(), "dcim/cables/5000", fleet.KindCable).Reason).To(Equal("PhysicalProjectionUnqualified"))
+		h.r.PhysicalSourceID = ""
+		h.server.Set(netbox.CollectionCables, 5000, "label", "changed")
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.list(fleet.KindCable)[0].GetResourceVersion()).To(Equal(cable.GetResourceVersion()))
+		Expect(recordFor(h.source(), "dcim/cables/5000", fleet.KindCable).Reason).To(Equal("PhysicalProjectionUnqualified"))
+		Expect(plan.AppliedBy(&cable, plan.FieldManager)).To(BeTrue())
+		h.r.PhysicalSourceID = testSystem
+		externalLength := map[string]any{"value": "7", "unit": "m"}
+		replacement := fleetObject(fleet.KindCable, h.namespace, cable.GetName(), map[string]any{"length": externalLength})
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(replacement), client.FieldOwner("example-length-writer"), client.ForceOwnership)).To(Succeed())
+		stored := h.list(fleet.KindCable)[0]
+		Expect(ownsPhysicalField(&stored, "example-length-writer", "f:spec", "f:length")).To(BeTrue())
+		Expect(ownsPhysicalField(&stored, "example-length-writer", "f:spec", "f:length", "f:value")).To(BeFalse())
+		Expect(ownsPhysicalField(&stored, plan.FieldManager, "f:spec", "f:length")).To(BeFalse())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		after := h.list(fleet.KindCable)[0]
+		Expect(after.GetResourceVersion()).To(Equal(stored.GetResourceVersion()))
+		Expect(after.Object["spec"]).To(HaveKeyWithValue("length", externalLength))
+		Expect(after.GetManagedFields()).To(Equal(stored.GetManagedFields()))
+	})
+})

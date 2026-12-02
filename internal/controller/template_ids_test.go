@@ -7,6 +7,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -81,6 +82,42 @@ var _ = Describe("template component IDs", func() {
 		return out
 	}
 
+	It("preserves external leaves and their exclusive ownership after the interim and final move", func() {
+		startReviewedProjectionEnvironment()
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		for _, template := range templates {
+			h.server.Set(template.collection, template.id, "name", template.name+" (renamed)")
+		}
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		const oldID = "interfaces-2001"
+		const selector = `k:{"id":"interfaces-2001"}`
+		part := map[string]any{"id": oldID, "name": "eth1", "type": "NetworkPort", "serial": "EXAMPLE-SERIAL", "assetTag": "EXAMPLE-TAG"}
+		foreign := fleetObject(fleet.KindDevice, h.namespace, deviceName, map[string]any{"components": []any{part}})
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(foreign), client.FieldOwner("example-inventory"))).To(Succeed())
+		for _, template := range templates {
+			h.server.Set(template.collection, template.id, "name", template.name)
+		}
+		writes := 0
+		h.recorder.afterApply = func(kind, name string, _ metav1.Object) error {
+			if kind != fleet.KindDevice || name != deviceName {
+				return nil
+			}
+			writes++
+			obj := get(h.namespace, kind, name)
+			rows, _, _ := unstructured.NestedSlice(obj.Object, "spec", "components")
+			Expect(rows).To(ContainElement(SatisfyAll(HaveKeyWithValue("id", oldID), HaveKeyWithValue("serial", "EXAMPLE-SERIAL"), HaveKeyWithValue("assetTag", "EXAMPLE-TAG"))))
+			for _, leaf := range []string{"f:serial", "f:assetTag"} {
+				Expect(ownsPhysicalField(obj, plan.FieldManager, "f:spec", "f:components", selector, leaf)).To(BeFalse())
+				Expect(ownsPhysicalField(obj, "example-inventory", "f:spec", "f:components", selector, leaf)).To(BeTrue())
+			}
+			Expect(ownsPhysicalField(obj, plan.FieldManager, "f:spec", "f:components", selector, "f:name")).To(Equal(writes == 1))
+			return nil
+		}
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(writes).To(Equal(2))
+	})
 	It("moves an owned Device and its Cables to template IDs without a Cable naming a missing component", func() {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
 		// An earlier version gave every component its instance ID. Renaming

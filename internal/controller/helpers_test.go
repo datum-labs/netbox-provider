@@ -105,6 +105,8 @@ type writeRecorder struct {
 	// applyError, when set and returning an error, fails the apply with it
 	// before it reaches the API server.
 	applyError func(kind, name string) error
+	afterApply func(kind, name string, response metav1.Object) error
+	afterGet   func(client.Object)
 }
 
 // Applies returns Kind/name for every apply, in order.
@@ -123,6 +125,15 @@ func recordingFleetClient(rec *writeRecorder) client.Client {
 	c, err := client.NewWithWatch(cfg, client.Options{})
 	Expect(err).NotTo(HaveOccurred())
 	return interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if rec.afterGet != nil {
+				rec.afterGet(obj)
+			}
+			return nil
+		},
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			applyOpts := &client.ApplyOptions{}
 			applyOpts.ApplyOptions(opts)
@@ -147,7 +158,7 @@ func recordingFleetClient(rec *writeRecorder) client.Client {
 			}
 			rec.mu.Lock()
 			rec.applies = append(rec.applies, meta.Kind+"/"+meta.Metadata.Name)
-			hook, fail := rec.beforeApply, rec.applyError
+			hook, fail, after := rec.beforeApply, rec.applyError, rec.afterApply
 			rec.mu.Unlock()
 			if hook != nil {
 				hook(meta.Kind, meta.Metadata.Name)
@@ -157,7 +168,13 @@ func recordingFleetClient(rec *writeRecorder) client.Client {
 					return err
 				}
 			}
-			return c.Apply(ctx, obj, opts...)
+			if err := c.Apply(ctx, obj, opts...); err != nil {
+				return err
+			}
+			if after != nil {
+				return after(meta.Kind, meta.Metadata.Name, obj.(metav1.Object))
+			}
+			return nil
 		},
 		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
 			return forbid("create (rather than apply)")

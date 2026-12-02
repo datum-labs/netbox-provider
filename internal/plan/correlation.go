@@ -33,6 +33,7 @@ const (
 	// the plan is Unchanged and is not applied again; the other annotations
 	// then keep describing the observation those fields came from.
 	AnnotationAppliedDigest = "netbox.miloapis.com/applied-digest"
+	UnconfirmedCreateDigest = "unconfirmed-create"
 )
 
 // AppliedDigest is the digest of an applied configuration's labels and spec.

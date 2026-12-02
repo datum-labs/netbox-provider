@@ -64,7 +64,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
 		_, err := h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(h.recorder.Applies()).To(HaveLen(19))
+		Expect(h.recorder.Applies()).To(HaveLen(38))
 		Expect(h.list(fleet.KindRack)).To(HaveLen(1))
 		Expect(h.list(fleet.KindPowerFeed)).To(HaveLen(1))
 		Expect(h.list(fleet.KindDeviceClaim)).To(HaveLen(5))
@@ -100,7 +100,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		h.r.Now = func() time.Time { return testNow.Add(time.Hour) }
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(h.recorder.Applies()).To(HaveLen(19), "records correlated by our labels are unchanged; nothing is written")
+		Expect(h.recorder.Applies()).To(HaveLen(38), "records correlated by our labels are unchanged; nothing is written")
 		s = h.source()
 		Expect(s.Status.Plan.Unchanged).To(Equal(int32(19)))
 		Expect(s.Status.Plan.Create).To(BeZero())
@@ -132,7 +132,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		// Only records that do not depend on the rack are written: the
 		// catalog, which is not placed, and one claim and its unidentified
 		// Device.
-		Expect(h.recorder.Applies()).To(HaveLen(6))
+		Expect(h.recorder.Applies()).To(HaveLen(12))
 		Expect(condition(s, ConditionReady).Reason).To(Equal(ReasonReviewRequired))
 	})
 
@@ -232,7 +232,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		h.server.Fail(netbox.CollectionDevices, 0)
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(h.recorder.Applies()).To(HaveLen(19))
+		Expect(h.recorder.Applies()).To(HaveLen(38))
 		Expect(condition(h.source(), ConditionSourceObserved).Status).To(Equal(metav1.ConditionTrue))
 	})
 
