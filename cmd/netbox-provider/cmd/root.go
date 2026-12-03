@@ -22,5 +22,6 @@ func NewRootCommand(info BuildInfo) *cobra.Command {
 		// No RunE — 'netbox-provider' with no subcommand prints help.
 	}
 	root.AddCommand(newOperatorCommand(info))
+	root.AddCommand(newSchemaAccessCommand())
 	return root
 }
