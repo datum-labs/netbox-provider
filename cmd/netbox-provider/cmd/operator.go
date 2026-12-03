@@ -149,7 +149,15 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 			default:
 				return fmt.Errorf("unsupported physical Fleet schema mode")
 			}
+			var shared *controller.SharedWrite
+			if profile := serverConfig.Fleet.SharedPhysicalWrite; profile != nil {
+				if leaderElectionNamespace == "" || watchNamespace == "" || profile.Namespace != watchNamespace || projectSchema == nil || serverConfig.Fleet.PhysicalSourceID != "" || profile.Name == "" || profile.SourceID == "" {
+					return fmt.Errorf("sharedPhysicalWrite requires the watched source, existing leader election, project OpenAPI and no single-site profile")
+				}
+				shared = &controller.SharedWrite{ObservePins: controller.ObservePins{Source: client.ObjectKey{Namespace: profile.Namespace, Name: profile.Name}, UID: profile.UID, System: profile.SourceID, URL: profile.URL, Target: profile.Target, Sites: profile.Sites, Revision: profile.MappingRevision, Schema: serverConfig.Fleet.PhysicalSchemaSHA256}, Generation: profile.Generation, MappingRV: profile.MappingResourceVersion}
+			}
 			if err = (&controller.NetBoxSourceReconciler{
+				SharedWrite:             shared,
 				PhysicalFleetSchemaMode: serverConfig.Fleet.PhysicalFleetSchemaMode, ProjectSchema: projectSchema,
 				Client:            mgr.GetClient(),
 				APIReader:         mgr.GetAPIReader(),

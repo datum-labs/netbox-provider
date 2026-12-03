@@ -30,47 +30,71 @@ func (pins ObservePins) matches(source *api.NetBoxSource) bool {
 		len(source.Spec.Scope.SiteIDs) == 2 && slices.Contains(source.Spec.Scope.SiteIDs, pins.Sites[0]) && slices.Contains(source.Spec.Scope.SiteIDs, pins.Sites[1])
 }
 
-type ObserveSummary struct{ Updates, Unchanged, Quarantined, Unresolved, NonCandidates, Retained int }
+type ObserveSummary struct{ Creates, Updates, Unchanged, Quarantined, Unresolved, NonCandidates, Retained int }
 
 func ObserveShared(ctx context.Context, local, remote client.Reader, pins ObservePins) (ObserveSummary, error) {
 	return observeShared(ctx, local, remote, pins, nil)
 }
 
 func observeShared(ctx context.Context, local, remote client.Reader, pins ObservePins, transport *http.Client) (ObserveSummary, error) {
-	var empty ObserveSummary
+	observation, err := readShared(ctx, local, remote, pins, transport, nil)
+	if err != nil {
+		return ObserveSummary{}, err
+	}
+	result := plan.Build(observation.input)
+	return ObserveSummary{Creates: result.Count(plan.ActionCreate), Updates: result.Count(plan.ActionUpdate), Unchanged: result.Count(plan.ActionUnchanged), Quarantined: result.Count(plan.ActionQuarantined), Unresolved: result.Count(plan.ActionUnresolved), NonCandidates: len(result.Records), Retained: len(result.Retained)}, nil
+}
+
+type sharedObservation struct {
+	input   plan.Input
+	source  *api.NetBoxSource
+	mapping *api.NetBoxMapping
+}
+
+func readShared(ctx context.Context, local, remote client.Reader, pins ObservePins, transport *http.Client, manager *NetBoxSourceReconciler) (*sharedObservation, error) {
 	var source api.NetBoxSource
 	if local.Get(ctx, pins.Source, &source) != nil || !pins.matches(&source) {
-		return empty, errors.New("source unavailable or outside pinned scope")
+		return nil, errors.New("source unavailable or outside pinned scope")
 	}
 	mapping, token, reason, _, err := resolve(ctx, local, local, &source)
 	if err != nil || reason != "" || mapping.DeletionTimestamp != nil || mapping.Spec.Revision != pins.Revision {
-		return empty, errors.New("mapping or credentials unqualified")
+		return nil, errors.New("mapping or credentials unqualified")
 	}
 	for _, site := range pins.Sites {
 		if !slices.ContainsFunc(mapping.Spec.Facilities, func(entry api.FacilityMapping) bool {
 			return entry.SourceType == api.PremisesSourceSite && entry.SourceID == site && entry.FacilityRef.Name != ""
 		}) {
-			return empty, errors.New("missing site mapping")
+			return nil, errors.New("missing site mapping")
 		}
 	}
 	cfg := readerConfig(source.Spec, token)
+	if manager != nil {
+		manager.rememberUsed(pins.Source, source.Generation, token)
+		if manager.rejectedFor(pins.Source, source.Generation, token) > 0 {
+			return nil, netbox.ErrCredentialsRejected
+		}
+	}
 	cfg.HTTPClient = transport
 	reader, err := netbox.New(cfg)
 	if err != nil {
-		return empty, errors.New("source configuration invalid")
+		return nil, errors.New("source configuration invalid")
 	}
 	snapshot, err := reader.ObserveTwoSites(ctx, pins.Sites, pins.Schema, time.Now())
+	if manager != nil && errors.Is(err, netbox.ErrCredentialsRejected) {
+		manager.rememberRejected(pins.Source, source.Generation, token, max(rejectedCredentialsInterval, interval(source)))
+		return nil, netbox.ErrCredentialsRejected
+	}
 	if err != nil {
-		return empty, errors.New("two-site source observation incomplete")
+		return nil, errors.New("two-site source observation incomplete")
 	}
 	existing, err := observeFleet(ctx, remote, pins.Target)
 	if err != nil {
-		return empty, errors.New("incomplete Fleet observation")
+		return nil, errors.New("incomplete Fleet observation")
 	}
 	var fresh api.NetBoxSource
 	var mappingNow api.NetBoxMapping
 	if local.Get(ctx, pins.Source, &fresh) != nil || fresh.UID != source.UID || fresh.Generation != source.Generation || fresh.DeletionTimestamp != nil || local.Get(ctx, client.ObjectKeyFromObject(mapping), &mappingNow) != nil || mappingNow.ResourceVersion != mapping.ResourceVersion {
-		return empty, errors.New("source or mapping changed during observation")
+		return nil, errors.New("source or mapping changed during observation")
 	}
 	held := map[string]string{}
 	for _, entry := range slices.Concat(source.Status.PendingReleases, fresh.Status.PendingReleases) {
@@ -78,6 +102,5 @@ func observeShared(ctx context.Context, local, remote client.Reader, pins Observ
 			held[entry.Kind+"/"+entry.Name] = "pending release"
 		}
 	}
-	result := plan.Build(plan.Input{System: pins.System, Namespace: pins.Target, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing, Held: held})
-	return ObserveSummary{Updates: result.Count(plan.ActionUpdate), Unchanged: result.Count(plan.ActionUnchanged), Quarantined: result.Count(plan.ActionQuarantined), Unresolved: result.Count(plan.ActionUnresolved), NonCandidates: len(result.Records), Retained: len(result.Retained)}, nil
+	return &sharedObservation{plan.Input{SharedOrdinaryCreates: true, System: pins.System, Namespace: pins.Target, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing, Held: held}, &fresh, mapping}, nil
 }

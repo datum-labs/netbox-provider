@@ -114,6 +114,7 @@ const (
 // an uncached client so plans are made against current state. The reconciler
 // never calls Update, Patch or Delete on a Fleet record.
 type NetBoxSourceReconciler struct {
+	SharedWrite                                                       *SharedWrite
 	PhysicalSourceID, PhysicalSchemaSHA256, PhysicalFleetSchemaSHA256 string
 	PhysicalFleetSchemaMode                                           string
 	ProjectSchema                                                     *fleet.ProjectSchema
@@ -185,6 +186,9 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 	if source.Spec.Suspend {
 		set(ConditionReady, metav1.ConditionFalse, ReasonSuspended, "reads and writes are suspended")
 		return ctrl.Result{}, r.updateStatus(ctx, &source)
+	}
+	if pins := r.SharedWrite; pins != nil && (req.NamespacedName == pins.Source || source.Spec.SourceID == pins.System) {
+		return r.reconcileShared(ctx, &source)
 	}
 
 	// Resolve configuration. Nothing is read from NetBox until it resolves.
@@ -547,6 +551,10 @@ func observeFleet(ctx context.Context, reader client.Reader, namespace string) (
 // order. The planned Device follows once every Cable it waits for is written.
 // If one is not, the interim stays until a later reconcile writes it.
 func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alpha1.NetBoxSource, p *plan.Plan) (int, int, int, map[string][]string) {
+	return r.applyGuarded(ctx, source, p, nil)
+}
+
+func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netboxv1alpha1.NetBoxSource, p *plan.Plan, guard func() bool) (int, int, int, map[string][]string) {
 	logger := log.FromContext(ctx)
 	created, updated := 0, 0
 	// blocked contains targets whose writes were definitely rejected or skipped.
@@ -570,6 +578,9 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 				continue
 			}
 			creating := c.Action == plan.ActionCreate
+			if guard != nil && !guard() {
+				return created, updated, 1, interim
+			}
 			if creating && len(source.Status.PendingReleases) >= maxPendingReleases {
 				blocked[c.Key()] = true
 				c.Action, c.Reason, c.Message = plan.ActionUnresolved, ReasonReleasePending, "not created while status.pendingReleases is full"
@@ -593,7 +604,7 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 						return created, updated, 1, interim
 					}
 					foreign = ownership.foreign
-					if !foreign && !r.confirmCreate(ctx, c.Object, obj) {
+					if !foreign && !r.confirmCreate(ctx, c.Object, obj, guard) {
 						c.Message = "create confirmation not verified; re-observe before any further write"
 						return created, updated, 1, interim
 					}
@@ -609,7 +620,13 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 				// applying an empty configuration releases every field only
 				// this controller owned, leaving the record as its writer made it.
 				c.Action, c.Reason = plan.ActionQuarantined, plan.ReasonNameConflict
-				if releaseErr := r.release(ctx, obj); releaseErr != nil {
+				var releaseErr error
+				if guard != nil && !guard() {
+					releaseErr = errors.New("shared write authority changed")
+				} else {
+					releaseErr = r.release(ctx, obj)
+				}
+				if releaseErr != nil {
 					c.Message = "another writer created this record while it was being applied, and releasing this controller's fields failed; the release is retried by later reconciles: " + truncate(apiMessage(releaseErr), 160)
 					// Record the release before any further effect: until it
 					// succeeds, the record carries this controller's labels and
@@ -628,6 +645,7 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 				}
 				logger.Info("applied over a record another writer created", "kind", kind, "name", c.Name)
 			case err == nil && creating:
+				c.ExistingUID = obj.GetUID()
 				c.Action, c.Reason, c.Message = actionCreated, "Created", ""
 				created++
 			case err == nil:
@@ -662,7 +680,7 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 			}
 		}
 	}
-	finished, uncertain := r.completeStaged(ctx, p, staged, interim)
+	finished, uncertain := r.completeStaged(ctx, p, staged, interim, guard)
 	return created, updated + finished, uncertain, interim
 }
 
@@ -671,9 +689,9 @@ type stagedDevice struct {
 	version   string
 }
 
-func (r *NetBoxSourceReconciler) confirmCreate(ctx context.Context, desired, first *unstructured.Unstructured) bool {
+func (r *NetBoxSourceReconciler) confirmCreate(ctx context.Context, desired, first *unstructured.Unstructured, guard func() bool) bool {
 	want := desired.GetAnnotations()[plan.AnnotationAppliedDigest]
-	if want == "" || want == plan.UnconfirmedCreateDigest {
+	if want == "" || want == plan.UnconfirmedCreateDigest || (guard != nil && !guard()) {
 		return false
 	}
 	confirmed := desired.DeepCopy()
@@ -681,7 +699,7 @@ func (r *NetBoxSourceReconciler) confirmCreate(ctx context.Context, desired, fir
 	if apierrors.IsConflict(err) && !isFieldManagerConflict(err) {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(first.GroupVersionKind())
-		if r.Fleet.Get(ctx, client.ObjectKeyFromObject(first), live) != nil || !onlyStatusChanged(first, live) {
+		if r.Fleet.Get(ctx, client.ObjectKeyFromObject(first), live) != nil || !onlyStatusChanged(first, live) || (guard != nil && !guard()) {
 			return false
 		}
 		confirmed = desired.DeepCopy()
@@ -734,7 +752,7 @@ func (r *NetBoxSourceReconciler) applyExisting(ctx context.Context, obj *unstruc
 // completeStaged applies the planned Device of each interim that was written,
 // once every Cable it waits for is written. It returns completed and uncertain
 // final writes; interim tracks confirmed intermediate writes not yet finalized.
-func (r *NetBoxSourceReconciler) completeStaged(ctx context.Context, p *plan.Plan, staged []stagedDevice, interim map[string][]string) (int, int) {
+func (r *NetBoxSourceReconciler) completeStaged(ctx context.Context, p *plan.Plan, staged []stagedDevice, interim map[string][]string, guard func() bool) (int, int) {
 	byKey := map[string]*plan.Candidate{}
 	for _, c := range p.Candidates {
 		byKey[c.Key()] = c
@@ -748,6 +766,9 @@ func (r *NetBoxSourceReconciler) completeStaged(ctx context.Context, p *plan.Pla
 			continue
 		}
 		obj := c.Object.DeepCopy()
+		if guard != nil && !guard() {
+			return finished, 1
+		}
 		err := r.applyExisting(ctx, obj, c.ExistingUID, device.version)
 		switch {
 		case err == nil:

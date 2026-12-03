@@ -49,7 +49,7 @@ func newSharedObserveCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Observe only: updates=%d unchanged=%d quarantined=%d unresolved=%d nonCandidates=%d retained=%d writes=0\n", summary.Updates, summary.Unchanged, summary.Quarantined, summary.Unresolved, summary.NonCandidates, summary.Retained)
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Observe only: creates=%d updates=%d unchanged=%d quarantined=%d unresolved=%d nonCandidates=%d retained=%d writes=0\n", summary.Creates, summary.Updates, summary.Unchanged, summary.Quarantined, summary.Unresolved, summary.NonCandidates, summary.Retained)
 		return err
 	}}
 	flags := cmd.Flags()
