@@ -62,7 +62,7 @@ func syntheticProfile(h *harness) {
 		}
 		schemas[name] = map[string]any{"properties": props}
 	}
-	data, err := json.Marshal(map[string]any{"info": map[string]any{"version": "4.4.0"}, "components": map[string]any{"schemas": schemas}})
+	data, err := json.Marshal(map[string]any{"info": map[string]any{"version": "4.6.8-example (4.6)"}, "components": map[string]any{"schemas": schemas}})
 	Expect(err).NotTo(HaveOccurred())
 	h.server.SetSchema(data)
 	h.r.PhysicalSchemaSHA256 = fmt.Sprintf("%x", sha256.Sum256(data))

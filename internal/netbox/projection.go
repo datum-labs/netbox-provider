@@ -65,12 +65,11 @@ func (client *Client) qualifyPhysical(ctx context.Context, scope Scope) (*physic
 		return nil, errProfile
 	}
 	var schema struct {
-		Info       struct{ Version string }
 		Components struct {
 			Schemas map[string]struct{ Properties map[string]json.RawMessage }
 		}
 	}
-	if json.Unmarshal(data, &schema) != nil || schema.Info.Version != "4.4.0" {
+	if json.Unmarshal(data, &schema) != nil {
 		return nil, errProfile
 	}
 	for name, keys := range map[string]string{"Device": "site location rack status", "Location": "site parent", "Rack": "site location", "Cable": "length length_unit color a_terminations b_terminations status", "FrontPort": "label device", "RearPort": "label device", "PowerPort": "device maximum_draw allocated_draw", "PowerOutlet": "device power_port feed_leg", "PowerFeed": "rack power_panel type phase max_utilization status", "PowerPanel": "site name location"} {
