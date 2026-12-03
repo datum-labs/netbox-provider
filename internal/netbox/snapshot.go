@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"strconv"
 	"time"
@@ -233,6 +234,68 @@ type Reader interface {
 // Snapshot reads every supported collection, sequentially. Any failure
 // returns an error and no snapshot.
 func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Snapshot, error) {
+	snapshot, err := c.readScope(ctx, scope, now, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.readReferenced(ctx, snapshot)
+}
+
+// ObserveTwoSites qualifies both partitions independently but reads shared catalog
+// and referenced records once. This entry point is not used by reconciliation.
+func (c *Client) ObserveTwoSites(ctx context.Context, sites []int64, pin string, now time.Time) (*Snapshot, error) {
+	if len(sites) != 2 || sites[0] <= 0 || sites[1] <= 0 || sites[0] == sites[1] {
+		return nil, errProfile
+	}
+	seen := map[string]map[int64]bool{}
+	var combined *Snapshot
+	for _, site := range sites {
+		part, err := c.readScope(ctx, Scope{SiteIDs: []int64{site}, SchemaSHA256: pin, PhysicalProfile: true}, now, seen)
+		if err != nil {
+			return nil, err
+		}
+		devices := map[int64]bool{}
+		for _, device := range part.Devices {
+			devices[device.ID] = true
+		}
+		for _, rows := range part.Components {
+			for _, row := range rows {
+				if row.Device == nil || !devices[row.Device.ID] {
+					return nil, errPhysical
+				}
+			}
+		}
+		if combined == nil {
+			combined = part
+			continue
+		}
+		combined.Sites = append(combined.Sites, part.Sites...)
+		combined.Locations = append(combined.Locations, part.Locations...)
+		combined.Racks = append(combined.Racks, part.Racks...)
+		combined.Devices = append(combined.Devices, part.Devices...)
+		combined.Cables = append(combined.Cables, part.Cables...)
+		combined.PowerPanels = append(combined.PowerPanels, part.PowerPanels...)
+		combined.PowerFeeds = append(combined.PowerFeeds, part.PowerFeeds...)
+		for collection, rows := range part.Components {
+			combined.Components[collection] = append(combined.Components[collection], rows...)
+		}
+		combined.Physical.Site = 0
+		maps.Copy(combined.Physical.Components, part.Physical.Components)
+		maps.Copy(combined.Physical.Cables, part.Physical.Cables)
+		maps.Copy(combined.Physical.Feeds, part.Physical.Feeds)
+	}
+	raw, err := c.List(ctx, CollectionDeviceTypes, nil)
+	if err != nil {
+		return nil, err
+	}
+	combined.DeviceTypes, err = decodeAll[DeviceType](raw)
+	if err != nil {
+		return nil, err
+	}
+	return c.readReferenced(ctx, combined)
+}
+
+func (c *Client) readScope(ctx context.Context, scope Scope, now time.Time, seen map[string]map[int64]bool) (*Snapshot, error) {
 	snapshot := &Snapshot{ObservedAt: now.UTC().Truncate(time.Second), Components: map[string][]Component{}, Templates: map[string][]ComponentTemplate{}}
 	var projection *physicalRead
 	if scope.PhysicalProfile {
@@ -288,9 +351,26 @@ func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Sna
 		{CollectionCables, scope.filter("site_id"), func(raw []json.RawMessage) (err error) { snapshot.Cables, err = decodeAll[Cable](raw); return }},
 	}...)
 	for _, step := range steps {
+		if seen != nil && step.collection == CollectionDeviceTypes {
+			continue
+		}
 		raw, err := c.List(ctx, step.collection, step.filter)
 		if err != nil {
 			return nil, err
+		}
+		if seen != nil {
+			ids := seen[step.collection]
+			if ids == nil {
+				ids = map[int64]bool{}
+				seen[step.collection] = ids
+			}
+			for _, row := range raw {
+				id := referenceID(row)
+				if id <= 0 || ids[id] || len(ids) >= c.limits.Records {
+					return nil, errPhysical
+				}
+				ids[id] = true
+			}
 		}
 		if err := step.decode(raw); err != nil {
 			return nil, fmt.Errorf("%s: %w", step.collection, err)
@@ -308,6 +388,10 @@ func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Sna
 			return nil, err
 		}
 	}
+	return snapshot, nil
+}
+
+func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot) (*Snapshot, error) {
 	// Records the scoped devices refer to are read by ID, a bounded number
 	// per request: their out-of-band IPs, and the manufacturers and component
 	// templates of the device types they use.

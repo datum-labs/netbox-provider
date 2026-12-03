@@ -23,5 +23,6 @@ func NewRootCommand(info BuildInfo) *cobra.Command {
 	}
 	root.AddCommand(newOperatorCommand(info))
 	root.AddCommand(newSchemaAccessCommand())
+	root.AddCommand(newSharedObserveCommand())
 	return root
 }

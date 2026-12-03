@@ -429,9 +429,13 @@ func (r *NetBoxSourceReconciler) now() time.Time {
 // resolve reads the mapping and token. A non-empty reason is a condition the
 // user must fix; err is a transient read failure.
 func (r *NetBoxSourceReconciler) resolve(ctx context.Context, source *netboxv1alpha1.NetBoxSource) (*netboxv1alpha1.NetBoxMapping, string, string, string, error) {
+	return resolve(ctx, r.Client, r.APIReader, source)
+}
+
+func resolve(ctx context.Context, mappings, secrets client.Reader, source *netboxv1alpha1.NetBoxSource) (*netboxv1alpha1.NetBoxMapping, string, string, string, error) {
 	var mapping netboxv1alpha1.NetBoxMapping
 	key := types.NamespacedName{Namespace: source.Namespace, Name: source.Spec.MappingRef.Name}
-	if err := r.Client.Get(ctx, key, &mapping); err != nil {
+	if err := mappings.Get(ctx, key, &mapping); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, "", ReasonMappingNotFound, fmt.Sprintf("NetBoxMapping %q not found", key.Name), nil
 		}
@@ -439,7 +443,7 @@ func (r *NetBoxSourceReconciler) resolve(ctx context.Context, source *netboxv1al
 	}
 	var secret corev1.Secret
 	ref := source.Spec.TokenSecretRef
-	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: source.Namespace, Name: ref.Name}, &secret); err != nil {
+	if err := secrets.Get(ctx, types.NamespacedName{Namespace: source.Namespace, Name: ref.Name}, &secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, "", ReasonSecretNotFound, fmt.Sprintf("Secret %q not found", ref.Name), nil
 		}
@@ -471,15 +475,20 @@ func secretToken(secret *corev1.Secret, ref netboxv1alpha1.SecretKeyReference) (
 }
 
 func (r *NetBoxSourceReconciler) newReader(spec netboxv1alpha1.NetBoxSourceSpec, token string) (netbox.Reader, error) {
-	scheme := string(spec.AuthScheme)
-	if scheme == "" {
-		scheme = string(netboxv1alpha1.AuthSchemeBearer)
-	}
-	cfg := netbox.Config{BaseURL: spec.URL, Token: token, Scheme: scheme, HTTPClient: r.HTTPClient, Limits: readLimits(spec.ReadLimits)}
+	cfg := readerConfig(spec, token)
+	cfg.HTTPClient = r.HTTPClient
 	if r.NewReader != nil {
 		return r.NewReader(cfg)
 	}
 	return netbox.New(cfg)
+}
+
+func readerConfig(spec netboxv1alpha1.NetBoxSourceSpec, token string) netbox.Config {
+	scheme := string(spec.AuthScheme)
+	if scheme == "" {
+		scheme = string(netboxv1alpha1.AuthSchemeBearer)
+	}
+	return netbox.Config{BaseURL: spec.URL, Token: token, Scheme: scheme, Limits: readLimits(spec.ReadLimits)}
 }
 
 // readLimits applies a source's overrides to the reader's defaults.
@@ -502,12 +511,19 @@ func readLimits(l *netboxv1alpha1.ReadLimits) netbox.Limits {
 }
 
 func (r *NetBoxSourceReconciler) observeFleet(ctx context.Context, namespace string) (plan.Existing, error) {
+	return observeFleet(ctx, r.Fleet, namespace)
+}
+
+func observeFleet(ctx context.Context, reader client.Reader, namespace string) (plan.Existing, error) {
 	existing := plan.Existing{}
 	for _, kind := range fleet.ReadKinds {
 		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(fleet.ListGVK(kind))
-		if err := r.Fleet.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		if err := reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
 			return nil, fmt.Errorf("listing %s: %s", kind, truncate(apiMessage(err), 200))
+		}
+		if list.GetContinue() != "" {
+			return nil, fmt.Errorf("incomplete %s list", kind)
 		}
 		existing[kind] = list.Items
 	}
