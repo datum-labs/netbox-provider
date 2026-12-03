@@ -199,6 +199,33 @@ func projectionOwnership(current *unstructured.Unstructured) (map[string]any, []
 	return previous, foreign, previous != nil
 }
 
+func canOmitPhysical(kind string, current *unstructured.Unstructured) bool {
+	spec := asMap(current.Object["spec"])
+	if !hasPhysical(kind, spec) {
+		return true
+	}
+	for _, entry := range current.GetManagedFields() {
+		if entry.Manager != FieldManager || entry.Subresource != "" {
+			continue
+		}
+		var tree map[string]any
+		if entry.APIVersion != current.GetAPIVersion() || entry.FieldsType != "FieldsV1" || entry.FieldsV1 == nil || json.Unmarshal(entry.FieldsV1.GetRawBytes(), &tree) != nil || tree == nil {
+			return false
+		}
+		if branch, found := tree["f:spec"]; found {
+			fields, ok := branch.(map[string]any)
+			if !ok {
+				return false
+			}
+			owned, ok := ownedValue(spec, fields)
+			if !ok || hasPhysical(kind, asMap(owned)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (b *builder) preparePhysical() {
 	existing := map[string]*unstructured.Unstructured{}
 	counts := map[string]int{}
@@ -222,7 +249,7 @@ func (b *builder) preparePhysical() {
 			}
 			continue
 		}
-		if b.in.Snapshot.Physical == nil && !hasPhysical(candidate.Kind, asMap(current.Object["spec"])) {
+		if b.in.Snapshot.Physical == nil && canOmitPhysical(candidate.Kind, current) {
 			continue
 		}
 		ref, _ := KeyOf(candidate.Object)

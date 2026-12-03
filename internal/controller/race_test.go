@@ -67,6 +67,61 @@ var _ = Describe("another writer between plan and apply", func() {
 		Expect(h.source().Status.PendingReleases).To(BeEmpty())
 	}, Entry("raced merge", true), Entry("rightful create", false))
 
+	DescribeTable("retries create confirmation only for a verified status race", func(scenario string, wantApplies, wantReads int) {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		name := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
+		applies, reads := 0, 0
+		h.recorder.beforeApply = func(kind, target string) {
+			if kind != fleet.KindDevice || target != name {
+				return
+			}
+			applies++
+			if scenario != "lost reply" && (applies == 2 || (scenario == "repeated conflict" && applies == 3)) {
+				device := get(h, kind, name)
+				device.Object["status"] = map[string]any{"exampleRevision": int64(applies)}
+				Expect(k8sClient.Status().Update(ctx, device, client.FieldOwner("example-observer"))).To(Succeed())
+			}
+		}
+		h.recorder.afterGet = func(object client.Object) {
+			if object.GetName() != name || object.GetObjectKind().GroupVersionKind().Kind != fleet.KindDevice {
+				return
+			}
+			reads++
+			device := object.(*unstructured.Unstructured)
+			switch scenario {
+			case "spec changed":
+				Expect(unstructured.SetNestedField(device.Object, "Example changed", "spec", "displayName")).To(Succeed())
+			case "ownership changed":
+				entries := device.GetManagedFields()
+				for i := range entries {
+					if entries[i].Manager == plan.FieldManager {
+						entries[i].Manager = "example-other"
+					}
+				}
+				device.SetManagedFields(entries)
+			}
+		}
+		h.recorder.afterApply = func(kind, target string, _ metav1.Object) error {
+			if kind == fleet.KindDevice && target == name && scenario == "lost reply" && applies == 2 {
+				return apierrors.NewTimeoutError("synthetic lost confirmation", 1)
+			}
+			return nil
+		}
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(applies).To(Equal(wantApplies))
+		Expect(reads).To(Equal(wantReads))
+		device := get(h, fleet.KindDevice, name)
+		if scenario == "status changed" {
+			Expect(device.GetAnnotations()[plan.AnnotationAppliedDigest]).NotTo(Equal(plan.UnconfirmedCreateDigest))
+			Expect(device.Object["status"]).To(HaveKeyWithValue("exampleRevision", int64(2)))
+			Expect(readOwnership(device).foreign).To(BeFalse())
+		} else {
+			Expect(condition(h.source(), ConditionReady).Status).To(Equal(metav1.ConditionUnknown))
+			Expect(h.source().Status.PendingReleases).To(BeEmpty())
+		}
+	}, Entry("status changed", "status changed", 3, 1), Entry("spec changed", "spec changed", 2, 1), Entry("ownership changed", "ownership changed", 2, 1), Entry("repeated conflict", "repeated conflict", 3, 1), Entry("lost reply after commit", "lost reply", 2, 0))
+
 	DescribeTable("withholds dependents on incomplete create confirmation", func(fault string) {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
 		calls := 0

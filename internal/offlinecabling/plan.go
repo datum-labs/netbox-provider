@@ -184,6 +184,7 @@ func Compare(scope Scope, source, collection string, page []byte) ([]Delta, Repo
 		return fail(Incomplete)
 	}
 	var changes []Delta
+	var hasIneligible bool
 	seen := map[Key]bool{}
 	for _, raw := range rows {
 		row, _ := raw.(map[string]any)
@@ -196,9 +197,7 @@ func Compare(scope Scope, source, collection string, page []byte) ([]Delta, Repo
 		if !siteEvidence(row, scope.Site) {
 			return fail(ScopeDenied)
 		}
-		if !binding.Eligible {
-			return fail(Ineligible)
-		}
+		eligible := binding.Eligible
 		after := binding.Previous
 		if collection == "dcim/cables" {
 			if !shape(row, "id", "site", "name", "display", "label", "a_terminations", "b_terminations", "status", "length", "length_unit", "color") {
@@ -209,22 +208,41 @@ func Compare(scope Scope, source, collection string, page []byte) ([]Delta, Repo
 					return fail(Invalid)
 				}
 			}
+			seenEnds := map[End]bool{}
 			for index, side := range []string{"a_terminations", "b_terminations"} {
 				ends, ok := row[side].([]any)
-				if !ok || len(ends) != 1 {
-					return fail(Ineligible)
+				if !ok || len(ends) == 0 {
+					return fail(Incomplete)
 				}
-				endType, _ := member(ends[0], "object_type").(string)
-				end := End{endType, number(member(ends[0], "object_id"))}
-				if !supportedEnd(end) {
-					return fail(Ineligible)
-				}
-				if end != binding.Ends[index] || scope.LocalEnds[end] != scope.Site || !endpointEvidence(ends[0].(map[string]any), end, scope) {
-					return fail(ScopeDenied)
+				for _, rawEnd := range ends {
+					endpoint, ok := rawEnd.(map[string]any)
+					endType, _ := endpoint["object_type"].(string)
+					end := End{endType, number(endpoint["object_id"])}
+					if !ok || end.ID <= 0 || seenEnds[end] || !endpointEvidence(endpoint, end, scope) {
+						return fail(ScopeDenied)
+					}
+					seenEnds[end] = true
+					if end.Type == "circuits.circuittermination" {
+						eligible = false
+					} else if !supportedEnd(end) || scope.LocalEnds[end] != scope.Site {
+						return fail(ScopeDenied)
+					}
+					if len(ends) > 1 {
+						eligible = false
+					} else if end != binding.Ends[index] {
+						return fail(ScopeDenied)
+					}
 				}
 			}
-			if !choiceShape(row["status"]) || member(row["status"], "value") != "connected" {
-				return fail(Ineligible)
+			if !choiceShape(row["status"]) {
+				return fail(Invalid)
+			}
+			switch member(row["status"], "value") {
+			case "planned":
+				eligible = false
+			case "connected":
+			default:
+				return fail(Invalid)
 			}
 			length, hasLength := row["length"]
 			unitRaw, hasUnit := row["length_unit"]
@@ -274,9 +292,16 @@ func Compare(scope Scope, source, collection string, page []byte) ([]Delta, Repo
 				return fail(Ownership)
 			}
 		}
+		if !eligible {
+			hasIneligible = true
+			continue
+		}
 		if !sameLength(after.Length, binding.Previous.Length) || after.Color != binding.Previous.Color || after.Label != binding.Previous.Label {
 			changes = append(changes, Delta{key, binding.Previous, after})
 		}
+	}
+	if hasIneligible {
+		return fail(Ineligible)
 	}
 	sort.Slice(changes, func(left, right int) bool { return changes[left].Key.ID < changes[right].Key.ID })
 	return changes, Report{OK, len(rows)}

@@ -100,16 +100,25 @@ var _ = Describe("qualified physical projection", func() {
 		h.server.Set(netbox.CollectionLocations, 10, "parent", nil)
 		Expect(err).NotTo(HaveOccurred())
 		for _, row := range fixture.Cables {
-			if row.ID != 5000 {
+			switch row.ID {
+			case 5000, 5005, 5007, 5008:
+				h.server.Set(netbox.CollectionCables, int(row.ID), "length", nil)
+				h.server.Set(netbox.CollectionCables, int(row.ID), "length_unit", nil)
+				h.server.Set(netbox.CollectionCables, int(row.ID), "color", nil)
+			default:
 				h.server.Remove(netbox.CollectionCables, int(row.ID))
 			}
+		}
+		h.server.Set(netbox.CollectionCables, 5008, "a_terminations", []map[string]any{{"object_type": "dcim.interface", "object_id": 2020}, {"object_type": "dcim.interface", "object_id": 2003}})
+		for _, id := range []int{1002, 1003, 1004, 1005} {
+			h.server.Set(netbox.CollectionDevices, id, "status", map[string]any{"value": "active"})
 		}
 		h.server.Set(netbox.CollectionCables, 5000, "length", "1.500")
 		h.server.Set(netbox.CollectionCables, 5000, "length_unit", map[string]any{"value": "m"})
 		h.server.Set(netbox.CollectionCables, 5000, "color", "AABBCC")
-		for _, id := range []int{6001, 6002} {
-			h.server.Remove(netbox.CollectionPowerFeeds, id)
-		}
+		h.server.Remove(netbox.CollectionPowerFeeds, 6002)
+		h.server.Set(netbox.CollectionPowerFeeds, 6001, "type", map[string]any{"value": "redundant"})
+		h.server.Set(netbox.CollectionPowerFeeds, 6001, "max_utilization", 80)
 		h.server.Set(netbox.CollectionPowerFeeds, 6000, "type", map[string]any{"value": "primary"})
 		h.server.Set(netbox.CollectionPowerFeeds, 6000, "max_utilization", 80)
 		for _, collection := range []string{netbox.CollectionFrontPorts, netbox.CollectionRearPorts, netbox.CollectionPowerPorts, netbox.CollectionPowerOutlets} {
@@ -132,6 +141,15 @@ var _ = Describe("qualified physical projection", func() {
 		feed := h.list(fleet.KindPowerFeed)[0]
 		externalPanel := map[string]any{"name": "example-declared-panel", "uid": "example-unverified-uid"}
 		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(fleetObject(fleet.KindPowerFeed, h.namespace, feed.GetName(), map[string]any{"panelRef": externalPanel})), client.FieldOwner("example-panel-writer"))).To(Succeed())
+		h.server.Set(netbox.CollectionPowerFeeds, 6000, "name", "renamed feed")
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		feed = h.list(fleet.KindPowerFeed)[0]
+		Expect(feed.Object["spec"]).To(HaveKeyWithValue("displayName", "renamed feed"))
+		Expect(feed.Object["spec"]).To(HaveKeyWithValue("panelRef", externalPanel))
+		Expect(ownsPhysicalField(&feed, "example-panel-writer", "f:spec", "f:panelRef", "f:uid")).To(BeTrue())
+		Expect(ownsPhysicalField(&feed, plan.FieldManager, "f:spec", "f:panelRef")).To(BeFalse())
+		base = len(h.recorder.Applies())
 		var taggedDevice, taggedComponent string
 		for _, device := range h.list(fleet.KindDevice) {
 			rows, _, _ := unstructured.NestedSlice(device.Object, "spec", "components")
@@ -213,11 +231,30 @@ var _ = Describe("qualified physical projection", func() {
 			Expect(retained).To(ContainElement(SatisfyAll(HaveKeyWithValue("maximumDrawW", int64(90)), HaveKeyWithValue("allocatedDrawW", int64(40)))))
 		}
 		h.server.Set(netbox.CollectionPowerPorts, 3000, "device", map[string]any{"id": 1000})
-		for _, status := range []any{map[string]any{"value": "planned"}, nil} {
-			h.server.Set(netbox.CollectionDevices, 1000, "status", status)
-			if status == nil {
+		h.server.Set(netbox.CollectionDevices, 1000, "status", map[string]any{"value": "planned"})
+		h.server.Set(netbox.CollectionCables, 5000, "color", "abcdef")
+		h.server.Set(netbox.CollectionPowerFeeds, 6000, "max_utilization", 70)
+		h.server.Unset(netbox.CollectionPowerFeeds, 6001, "max_utilization")
+		_, err = h.reconcile()
+		Expect(err).To(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(n))
+		h.server.Set(netbox.CollectionPowerFeeds, 6001, "max_utilization", 80)
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(n + 1))
+		Expect(h.list(fleet.KindPowerFeed)[0].Object["spec"]).To(HaveKeyWithValue("maxUtilizationPercent", int64(70)))
+		Expect(h.list(fleet.KindCable)[0].Object["spec"]).To(HaveKeyWithValue("color", "aabbcc"))
+		n++
+		for _, invalid := range []func(){
+			func() {
+				h.server.Set(netbox.CollectionPowerPorts, 3000, "device", map[string]any{"id": 1000, "status": map[string]any{"value": "active"}})
+			},
+			func() {
+				h.server.Set(netbox.CollectionPowerPorts, 3000, "device", map[string]any{"id": 1000})
 				h.server.Unset(netbox.CollectionDevices, 1000, "status")
-			}
+			},
+		} {
+			invalid()
 			_, err = h.reconcile()
 			Expect(err).To(HaveOccurred())
 			Expect(h.recorder.Applies()).To(HaveLen(n))

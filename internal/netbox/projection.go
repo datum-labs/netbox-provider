@@ -24,13 +24,13 @@ type PhysicalObservation struct {
 }
 
 type physicalRead struct {
-	site       int64
-	pin        string
-	units      map[string]bool
-	rows       map[string][]json.RawMessage
-	premises   map[premiseKey]map[string]int64
-	assertions []premiseLink
-	active     map[int64]bool
+	site         int64
+	pin          string
+	units        map[string]bool
+	rows         map[string][]json.RawMessage
+	premises     map[premiseKey]map[string]int64
+	assertions   []premiseLink
+	deviceStatus map[int64]string
 }
 
 var errProfile = errors.New("physical inventory schema is unqualified")
@@ -216,16 +216,16 @@ func (read *physicalRead) finish(snapshot *Snapshot) (*PhysicalObservation, erro
 			if row.Device == nil || !devices[row.Device.ID] {
 				return nil, errPhysical
 			}
-			if (collection == CollectionPowerPorts || collection == CollectionPowerOutlets || collection == CollectionFrontPorts || collection == CollectionRearPorts) && !read.active[row.Device.ID] {
-				return nil, errPhysical
-			}
 			end := offlinecabling.End{Type: typ, ID: row.ID}
 			local[end] = read.site
 			owners[end] = row.Device.ID
 		}
 	}
+	plannedFeeds := map[offlinecabling.End]bool{}
 	for _, feed := range snapshot.PowerFeeds {
-		local[offlinecabling.End{Type: "dcim.powerfeed", ID: feed.ID}] = read.site
+		end := offlinecabling.End{Type: "dcim.powerfeed", ID: feed.ID}
+		local[end] = read.site
+		plannedFeeds[end] = feed.Status != nil && feed.Status.Value == "planned"
 	}
 	usedEnds := map[offlinecabling.End]bool{}
 	for _, collection := range []string{CollectionCables, CollectionFrontPorts, CollectionRearPorts} {
@@ -235,32 +235,35 @@ func (read *physicalRead) finish(snapshot *Snapshot) (*PhysicalObservation, erro
 			if collection == CollectionCables {
 				row := snapshot.Cables[index]
 				id = row.ID
-				if len(row.ATerminations) != 1 || len(row.BTerminations) != 1 {
-					return nil, errPhysical
-				}
-				for i, end := range []Termination{row.ATerminations[0], row.BTerminations[0]} {
-					binding.Ends[i] = offlinecabling.End{Type: end.ObjectType, ID: end.ObjectID}
-					if device := owners[binding.Ends[i]]; device != 0 && !read.active[device] {
-						return nil, errPhysical
+				for side, ends := range [][]Termination{row.ATerminations, row.BTerminations} {
+					for _, termination := range ends {
+						end := offlinecabling.End{Type: termination.ObjectType, ID: termination.ObjectID}
+						if len(ends) == 1 {
+							binding.Ends[side] = end
+						}
+						if device := owners[end]; device != 0 && read.deviceStatus[device] != "active" || plannedFeeds[end] {
+							binding.Eligible = false
+						}
+						if usedEnds[end] {
+							return nil, errPhysical
+						}
+						usedEnds[end] = true
 					}
-					if usedEnds[binding.Ends[i]] {
-						return nil, errPhysical
-					}
-					usedEnds[binding.Ends[i]] = true
-				}
-				if binding.Ends[0] == binding.Ends[1] {
-					return nil, errPhysical
 				}
 			} else {
 				row := snapshot.Components[collection][index]
 				id = row.ID
 				binding.Device = row.Device.ID
+				binding.Eligible = read.deviceStatus[binding.Device] == "active"
 			}
 			key := offlinecabling.Key{Collection: collection, ID: id}
 			scope := offlinecabling.Scope{Source: "scoped", Site: read.site, Rows: map[offlinecabling.Key]offlinecabling.Binding{key: binding}, QualifiedUnits: read.units, LocalEnds: local, EndDevices: owners}
 			page := append([]byte(`{"count":1,"next":null,"previous":null,"results":[`), raw...)
 			page = append(page, ']', '}')
 			delta, report := offlinecabling.Compare(scope, "scoped", collection, page)
+			if report.Code == offlinecabling.Ineligible {
+				continue
+			}
 			if report.Code != offlinecabling.OK {
 				return nil, errPhysical
 			}
@@ -289,6 +292,9 @@ func (read *physicalRead) finish(snapshot *Snapshot) (*PhysicalObservation, erro
 		return nil, errPhysical
 	}
 	for _, decision := range result.Decisions {
+		if decision.Collection == "feeds" && decision.State == "Excluded" && decision.Reason == "NotInstalled" {
+			continue
+		}
 		if decision.State != "Declared" {
 			return nil, errPhysical
 		}
@@ -305,6 +311,9 @@ func (read *physicalRead) finish(snapshot *Snapshot) (*PhysicalObservation, erro
 			collection := CollectionPowerPorts
 			if decision.Collection == "outlets" {
 				collection = CollectionPowerOutlets
+			}
+			if read.deviceStatus[decision.Values["deviceID"].(int64)] != "active" {
+				continue
 			}
 			out.Components[collection+"/"+strconv.FormatInt(decision.ID, 10)] = fields
 		}

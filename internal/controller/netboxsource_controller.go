@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -574,13 +575,9 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 						return created, updated, 1, interim
 					}
 					foreign = ownership.foreign
-					if !foreign {
-						confirmed := c.Object.DeepCopy()
-						want := confirmed.GetAnnotations()[plan.AnnotationAppliedDigest]
-						if want == "" || want == plan.UnconfirmedCreateDigest || r.applyExisting(ctx, confirmed, obj.GetUID(), obj.GetResourceVersion()) != nil || confirmed.GetAnnotations()[plan.AnnotationAppliedDigest] != want || !readOwnership(confirmed).ownsDigest {
-							c.Message = "create confirmation not verified; re-observe before any further write"
-							return created, updated, 1, interim
-						}
+					if !foreign && !r.confirmCreate(ctx, c.Object, obj) {
+						c.Message = "create confirmation not verified; re-observe before any further write"
+						return created, updated, 1, interim
 					}
 				}
 			} else {
@@ -654,6 +651,51 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 type stagedDevice struct {
 	candidate *plan.Candidate
 	version   string
+}
+
+func (r *NetBoxSourceReconciler) confirmCreate(ctx context.Context, desired, first *unstructured.Unstructured) bool {
+	want := desired.GetAnnotations()[plan.AnnotationAppliedDigest]
+	if want == "" || want == plan.UnconfirmedCreateDigest {
+		return false
+	}
+	confirmed := desired.DeepCopy()
+	err := r.applyExisting(ctx, confirmed, first.GetUID(), first.GetResourceVersion())
+	if apierrors.IsConflict(err) && !isFieldManagerConflict(err) {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(first.GroupVersionKind())
+		if r.Fleet.Get(ctx, client.ObjectKeyFromObject(first), live) != nil || !onlyStatusChanged(first, live) {
+			return false
+		}
+		confirmed = desired.DeepCopy()
+		err = r.applyExisting(ctx, confirmed, first.GetUID(), live.GetResourceVersion())
+	}
+	return err == nil && confirmed.GetAnnotations()[plan.AnnotationAppliedDigest] == want && readOwnership(confirmed).ownsDigest
+}
+
+func onlyStatusChanged(first, live *unstructured.Unstructured) bool {
+	ownership := readOwnership(live)
+	if live.GetUID() != first.GetUID() || live.GetResourceVersion() == "" || live.GetResourceVersion() == first.GetResourceVersion() || live.GetAnnotations()[plan.AnnotationAppliedDigest] != plan.UnconfirmedCreateDigest || !ownership.ownsDigest || ownership.foreign {
+		return false
+	}
+	normalize := func(obj *unstructured.Unstructured) (map[string]any, []any) {
+		copy := obj.DeepCopy()
+		copy.SetResourceVersion("")
+		delete(copy.Object, "status")
+		metadata := copy.Object["metadata"].(map[string]any)
+		var status, other []any
+		for _, value := range metadata["managedFields"].([]any) {
+			if value.(map[string]any)["subresource"] == "status" {
+				status = append(status, value)
+			} else {
+				other = append(other, value)
+			}
+		}
+		metadata["managedFields"] = other
+		return copy.Object, status
+	}
+	before, beforeStatus := normalize(first)
+	after, afterStatus := normalize(live)
+	return len(afterStatus) > 0 && reflect.DeepEqual(before, after) && (!reflect.DeepEqual(beforeStatus, afterStatus) || !reflect.DeepEqual(first.Object["status"], live.Object["status"]))
 }
 
 func (r *NetBoxSourceReconciler) applyExisting(ctx context.Context, obj *unstructured.Unstructured, uid types.UID, version string) error {
@@ -822,6 +864,9 @@ func readOwnership(obj *unstructured.Unstructured) fieldOwnership {
 			return fieldOwnership{}
 		}
 		result.known = true
+		if subresource == "status" {
+			continue
+		}
 		if manager != plan.FieldManager {
 			result.foreign = true
 		} else if entry["operation"] == "Apply" && (!present || subresource == "") {

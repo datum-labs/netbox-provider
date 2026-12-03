@@ -485,7 +485,11 @@ not create-only. The first carries `unconfirmed-create` instead of the final
 applied digest. Only its immediate response can authorize the second apply:
 it must carry UID, resourceVersion, readable managed fields, and this manager's
 ownership of the provisional digest without a foreign writer. Confirmation
-uses that exact UID and version. Its response must show the final digest and
+uses that exact UID and version. A definite conflict permits one fresh read
+and one retry at the observed version only if the UID, provisional marker,
+and its ownership still match and only status-related changes are visible.
+Status-subresource writers do not own the main resource. An uncertain result
+never permits this retry. The confirmation response must show the final digest and
 the provider's ownership of that annotation. Only then is the record counted as created
 and usable by dependents. A verified raced merge follows the release path;
 missing ownership evidence never authorizes release. If a crash or incomplete
@@ -498,6 +502,17 @@ marker as ordinary drift. Before rollback, deny and drain all writers, inventory
 provisional records for operator review, and keep older binaries read-only.
 A pending release whose read lacks identity or readable ownership remains
 pending and stops the pass, including other queued releases.
+
+**Recovering an `UnconfirmedCreate`:** Put the source in Observe, stop and
+drain any other Create-mode writers, and record the target's UID, version,
+source key and blocked dependents. Check the Fleet API audit history for the
+original request and object UID; a matching name, spec or managed-fields entry
+does not distinguish creation from a merge into a pre-existing record. Do not
+clear the marker, synthesize a digest, or delete the object to unblock the
+source. If the audit evidence is missing or ambiguous, keep it quarantined.
+With conclusive evidence, have the Fleet resource owner authorize a separate
+repair or ownership handover for that exact UID. Reconcile in Observe and
+verify the repaired record and its dependents before restoring Create.
 
 A claim and its Device move together: if either is blocked, the other is not
 written either.

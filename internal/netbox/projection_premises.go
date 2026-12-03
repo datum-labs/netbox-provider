@@ -37,7 +37,7 @@ func (read *physicalRead) collectPremises(collection string, rows []json.RawMess
 	}
 	if read.premises == nil {
 		read.premises = map[premiseKey]map[string]int64{}
-		read.active = map[int64]bool{}
+		read.deviceStatus = map[int64]string{}
 	}
 	for _, raw := range rows {
 		if !jsontext.Value(raw).IsValid() {
@@ -60,25 +60,30 @@ func (read *physicalRead) premiseObject(collection string, raw json.RawMessage, 
 		return false
 	}
 	relations := map[string]int64{}
-	if status, supplied := row["status"]; !top && collection == CollectionDevices && supplied {
+	if status, supplied := row["status"]; collection == CollectionDevices && (supplied || top) {
 		var choice map[string]json.RawMessage
 		var value string
-		if json.Unmarshal(status, &choice) != nil || !exactPremiseKeys(choice, "value") || json.Unmarshal(choice["value"], &value) != nil || value != "active" {
+		if json.Unmarshal(status, &choice) != nil || !exactPremiseKeys(choice, "value", "label") || json.Unmarshal(choice["value"], &value) != nil {
 			return false
 		}
+		if label, supplied := choice["label"]; supplied && (len(label) == 0 || label[0] != '"') {
+			return false
+		}
+		switch value {
+		case "active", "offline", "planned", "staged", "failed", "inventory", "decommissioning":
+		default:
+			return false
+		}
+		if previous, seen := read.deviceStatus[key.id]; seen && previous != value {
+			return false
+		}
+		read.deviceStatus[key.id] = value
 	}
 	if top {
 		if _, duplicate := read.premises[key]; duplicate {
 			return false
 		}
 		read.premises[key] = relations
-		if collection == CollectionDevices {
-			var choice map[string]json.RawMessage
-			var status string
-			if json.Unmarshal(row["status"], &choice) == nil && exactPremiseKeys(choice, "value") && json.Unmarshal(choice["value"], &status) == nil {
-				read.active[key.id] = status == "active"
-			}
-		}
 	}
 	for field, target := range premiseRelations[collection] {
 		value, found := row[field]

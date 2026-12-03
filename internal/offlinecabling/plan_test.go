@@ -56,7 +56,14 @@ func TestRejectedObservation(t *testing.T) {
 	}{
 		{`"color":"00AB12"`, `"display":"sentinel"`, Incomplete}, {`25e-1`, `null`, Invalid}, {`"ft"`, `"m"`, Invalid}, {`00AB12`, `sentinel`, Invalid}, {`"id":1`, `"id":2`, ScopeDenied}, {`"id":1`, `"site":{"id":999},"id":1`, ScopeDenied}, {`"id":1`, `"id":2,"id":1`, Invalid}, {`"object_id":31`, `"object_id":31,"object":{"id":33}`, ScopeDenied}, {`dcim.frontport`, `circuits.circuittermination`, Ineligible}, {`connected`, `planned`, Ineligible}, {`"next":null`, `"next":"sentinel"`, Incomplete}, {`"count":1`, `"count":2`, Incomplete}} {
 		data := strings.Replace(string(page(cable)), test.from, test.to, 1)
-		changes, report := Compare(cableScope(), "example", "dcim/cables", []byte(data))
+		scope := cableScope()
+		if test.to == "circuits.circuittermination" {
+			key := Key{"dcim/cables", 1}
+			binding := scope.Rows[key]
+			binding.Ends[1].Type = test.to
+			scope.Rows[key] = binding
+		}
+		changes, report := Compare(scope, "example", "dcim/cables", []byte(data))
 		if changes != nil || report != (Report{test.code, 0}) || strings.Contains(fmt.Sprint(report), "sentinel") {
 			t.Fatal(test.from, report)
 		}
@@ -73,6 +80,31 @@ func TestRejectedObservation(t *testing.T) {
 		if report := InputFailure(errors.New(failure + " sentinel")); report != (Report{Incomplete, 0}) {
 			t.Fatal(report)
 		}
+	}
+}
+
+func TestIneligibleCableStillRequiresCompleteConsistentEvidence(t *testing.T) {
+	scope := cableScope()
+	planned := strings.Replace(cable, "connected", "planned", 1)
+	for _, test := range []struct {
+		name, from, to string
+		code           Code
+	}{
+		{"partial length", `"length":25e-1,`, ``, Incomplete},
+		{"invalid color", `00AB12`, `invalid`, Invalid},
+		{"missing end", `[{"object_type":"dcim.interface","object_id":31}]`, `[]`, Incomplete},
+		{"contradictory circuit", `"object_type":"dcim.interface","object_id":31`, `"object_type":"circuits.circuittermination","object_id":31,"object":{"id":30}`, ScopeDenied},
+		{"unreturned additional end", `"object_id":31}`, `"object_id":31},{"object_type":"dcim.interface","object_id":99}`, ScopeDenied},
+		{"unrecognized type", `dcim.interface`, `dcim.unknown`, ScopeDenied},
+		{"duplicate end", `"object_id":31}`, `"object_id":31},{"object_type":"dcim.interface","object_id":31}`, ScopeDenied},
+		{"unknown status", `planned`, `unknown`, Invalid},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			delta, report := Compare(scope, "example", "dcim/cables", page(strings.Replace(planned, test.from, test.to, 1)))
+			if delta != nil || report.Code != test.code {
+				t.Fatalf("unexpected result: %+v", report)
+			}
+		})
 	}
 }
 
