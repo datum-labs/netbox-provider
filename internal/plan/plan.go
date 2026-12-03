@@ -124,6 +124,7 @@ type Existing map[string][]unstructured.Unstructured
 
 // Input is everything Build reads.
 type Input struct {
+	SharedOrdinaryCreates bool
 	// System is the opaque source identifier (NetBoxSource.spec.sourceID).
 	System    string
 	Namespace string
@@ -230,7 +231,7 @@ func Build(in Input) *Plan {
 	b.attachDeviceTypes()
 	b.preparePhysical()
 	b.reconcile(func(c *Candidate) bool { return !catalogKind(c) })
-	if in.Snapshot.Physical != nil {
+	if in.Snapshot.Physical != nil && !in.SharedOrdinaryCreates {
 		for _, candidate := range b.plan.Candidates {
 			if candidate.Action == ActionCreate {
 				candidate.Action, candidate.Reason, candidate.Message = ActionUnresolved, physicalReason, "the physical profile does not create records"
@@ -579,7 +580,7 @@ func (b *builder) reconcile(include func(*Candidate) bool) {
 		case ok:
 			note := c.Message
 			c.Action, c.Reason, c.Message = Compare(current, c.Object)
-			if c.Action == ActionUpdate {
+			if c.Action == ActionUpdate || c.Action == ActionUnchanged {
 				c.ExistingUID = current.GetUID()
 				c.ExistingRV = current.GetResourceVersion()
 			}

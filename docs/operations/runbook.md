@@ -168,3 +168,61 @@ writer and ordinary import, retain exact inputs before effects, evaluate holds
 and recompute against fresh UIDs/resource versions (including after conflicts).
 Reobserve after an authorized apply to verify convergence; do not infer it from
 this diagnostic. Do not create a second source or grant broader permissions.
+
+### Enable or stop shared physical reconciliation
+
+The manager has a separate, default-off `fleet.sharedPhysicalWrite` option.
+No overlay enables it. Its presence routes the existing source through one
+combined plan for ordinary creates, ordinary updates and physical fields;
+it is not a second controller. A mismatch on the configured source key or
+source ID holds that source rather than falling back to ordinary Create.
+
+1. Obtain provider review and separately review the staging configuration.
+   Run `observe-shared-physical` under the deployed identity, using the exact
+   source, both mapped sites and independently reviewed schema pins. Review
+   held and retained records, not just update counts. Check for pending
+   releases: the qualified shared writer spends an entire pass retrying only
+   those releases. It re-reads ownership and checks the recorded Fleet UID;
+   a replacement is never patched. A fresh observation is required before
+   any forward apply. Do not clear status by hand or switch to ordinary Create
+   to drain the queue.
+   Repeat Observe with this release: earlier enrichment-only counts did not
+   authorize ordinary creates. The new `creates` count covers baseline records;
+   physical fields are added only after an existing binding is qualified.
+2. Verify there is exactly one writer deployment for this inventory and all
+   revisions use the same leader-election namespace and Lease. Retain its
+   existing source, `Create` mode, `Operator` writer, service account, mounted
+   project kubeconfig and field manager. Drain any independent writer first;
+   the Lease cannot fence a different installation using a different lock.
+3. In that manager's config set `fleet.physicalFleetSchemaMode: ProjectOpenAPIV3`,
+   `fleet.physicalFleetSchemaSHA256` and `fleet.physicalSchemaSHA256` to the
+   qualified pins. Leave `fleet.physicalSourceID` unset (single-site profile).
+   Set `fleet.sharedPhysicalWrite` with **all** of: `namespace` (same as
+   `--namespace`), `name`, `uid`, `generation`, `sourceID`, `url`, `target`,
+   `sites` (both numeric IDs), `mappingRevision` and `mappingResourceVersion`
+   (opaque string). Pin the live source generation and mapping version you
+   reviewed; do not resolve them dynamically in the manifest. Restart under
+   the existing lease. A changed mapping or source requires renewed review.
+4. Check `status.lastObservation`, `SharedPhysicalAuthority`, `Applied` and
+   `Ready`. Before SSA the manager retains the snapshot digest, mapping
+   revision and authority digest. It rechecks source and mapping versions
+   before effects and uses observed Fleet UIDs and resource versions for
+   updates. A second complete read must verify each successful write against
+   the same UID and find no remaining creates or updates. Rerun independent
+   Observe to confirm convergence and review all remaining holds. Unknown
+   is not success, nor is inventory convergence evidence of free capacity.
+5. To stop: suspend the source and drain the manager, verifying the old
+   leader has stopped before removing the option or rolling the binary back.
+   Suspension cannot cancel an already submitted API request. If a create
+   raced another writer, the in-flight reconcile still attempts to release
+   its own fields at the UID and version returned by that apply. A failed
+   release stays on the original source; suspended reconciles do not retry it.
+   To recover, keep shared mode configured, requalify both sites and the
+   mapping, and review and pin the resumed source generation under the same
+   Lease. Resuming authorizes normal shared writes after cleanup and a fresh
+   plan; keep it suspended if those writes are not approved. Inspect Fleet
+   and pending releases read-only. Do **not** delete or reverse-apply inventory.
+   Keep the source suspended or in Observe while reviewing the ordinary plan:
+   omitting previously owned fields in SSA can remove them. Resume ordinary
+   Create only after that change is explicitly accepted; do not clear holds,
+   change identity, or start an overlapping writer as a rollback shortcut.

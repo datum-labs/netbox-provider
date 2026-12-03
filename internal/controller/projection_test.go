@@ -16,6 +16,7 @@ import (
 	"go.miloapis.com/netbox-provider/internal/netbox/netboxtest"
 	"go.miloapis.com/netbox-provider/internal/plan"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -92,44 +93,205 @@ func syntheticProfile(h *harness) {
 	h.r.PhysicalSiteID = 1
 }
 
+func ordinaryTwoSiteFixture() (*harness, ObservePins, string) {
+	h := newHarness()
+	data, err := netboxtest.LoadFixture()
+	Expect(err).NotTo(HaveOccurred())
+	for collection := range data {
+		switch collection {
+		case netbox.CollectionSites, netbox.CollectionRacks, netbox.CollectionDeviceTypes, netbox.CollectionManufacturers:
+		default:
+			data[collection] = []map[string]any{}
+		}
+	}
+	data[netbox.CollectionRacks][0]["location"] = nil
+	for _, site := range []int{1, 2} {
+		data[netbox.CollectionDevices] = append(data[netbox.CollectionDevices], map[string]any{"id": 1000 + site, "name": fmt.Sprintf("example-device-%d", site), "site": map[string]any{"id": site}, "location": nil, "rack": nil, "device_type": map[string]any{"id": 500}, "status": map[string]any{"value": "active"}})
+	}
+	h.server = netboxtest.New(data)
+	DeferCleanup(h.server.Close)
+	h.r.HTTPClient = h.server.Client()
+	h.withSourceAndToken(api.SourceModeCreate)
+	source := h.source()
+	source.Spec.Scope.SiteIDs = []int64{1, 2}
+	Expect(k8sClient.Update(ctx, source)).To(Succeed())
+	var mapping api.NetBoxMapping
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &mapping)).To(Succeed())
+	for _, site := range source.Spec.Scope.SiteIDs {
+		mapping.Spec.Facilities = append(mapping.Spec.Facilities, api.FacilityMapping{SourceType: api.PremisesSourceSite, SourceID: site, FacilityRef: api.LocalObjectReference{Name: testFacility}})
+	}
+	Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
+	_, err = h.reconcile()
+	Expect(err).NotTo(HaveOccurred())
+	Expect(h.list(fleet.KindRack)).To(HaveLen(2))
+	Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
+	Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
+	syntheticProfile(h)
+	pins := ObservePins{Source: client.ObjectKeyFromObject(source), UID: string(source.UID), System: testSystem, URL: h.server.RootURL(), Target: h.namespace, Revision: mapping.Spec.Revision, Schema: h.r.PhysicalSchemaSHA256, Sites: []int64{2, 1}}
+	return h, pins, mapping.ResourceVersion
+}
+
 var _ = Describe("qualified physical projection", func() {
-	It("observes both sites of an ordinary Create source without marking the other site's records missing", func() {
-		h := newHarness()
-		data, err := netboxtest.LoadFixture()
-		Expect(err).NotTo(HaveOccurred())
-		for collection := range data {
-			switch collection {
-			case netbox.CollectionSites, netbox.CollectionRacks, netbox.CollectionDeviceTypes, netbox.CollectionManufacturers:
-			default:
-				data[collection] = []map[string]any{}
+	It("stops later shared updates when suspended between two candidates", func() {
+		startReviewedProjectionEnvironment()
+		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+		for _, id := range []int{100, 101} {
+			h.server.Set(netbox.CollectionRacks, id, "name", fmt.Sprintf("Example revised rack %d", id))
+		}
+		start := len(h.recorder.Applies())
+		h.recorder.afterApply = func(kind, name string, response metav1.Object) error {
+			if len(h.recorder.Applies()) == start+1 {
+				source := h.source()
+				source.Spec.Suspend = true
+				Expect(k8sClient.Update(ctx, source)).To(Succeed())
 			}
+			return nil
 		}
-		data[netbox.CollectionRacks][0]["location"] = nil
-		for _, site := range []int{1, 2} {
-			data[netbox.CollectionDevices] = append(data[netbox.CollectionDevices], map[string]any{"id": 1000 + site, "name": fmt.Sprintf("example-device-%d", site), "site": map[string]any{"id": site}, "location": nil, "rack": nil, "device_type": map[string]any{"id": 500}, "status": map[string]any{"value": "active"}})
-		}
-		h.server = netboxtest.New(data)
-		DeferCleanup(h.server.Close)
-		h.r.HTTPClient = h.server.Client()
-		h.withSourceAndToken(api.SourceModeCreate)
-		source := h.source()
-		source.Spec.Scope.SiteIDs = []int64{1, 2}
-		Expect(k8sClient.Update(ctx, source)).To(Succeed())
-		var mapping api.NetBoxMapping
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &mapping)).To(Succeed())
-		for _, site := range source.Spec.Scope.SiteIDs {
-			mapping.Spec.Facilities = append(mapping.Spec.Facilities, api.FacilityMapping{SourceType: api.PremisesSourceSite, SourceID: site, FacilityRef: api.LocalObjectReference{Name: testFacility}})
-		}
-		Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
+		_, err := h.reconcile()
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "stale plan status must not overwrite the source edit")
+		Expect(h.recorder.Applies()[start:]).To(HaveLen(1))
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(h.list(fleet.KindRack)).To(HaveLen(2))
-		Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
-		Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
+		Expect(condition(h.source(), ConditionReady).Reason).To(Equal(ReasonSuspended))
+		source := h.source()
+		source.Spec.Suspend = false
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("authority does not match"))
+		Expect(h.recorder.Applies()[start:]).To(HaveLen(1))
+		h.r.SharedWrite.Generation = source.Generation
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied))
+		Expect(h.recorder.Applies()[start:]).To(HaveLen(2))
+	})
+
+	DescribeTable("recovers a raced shared create after suspension and restart", func(replaced bool) {
+		startReviewedProjectionEnvironment()
+		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+		name := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "102"}, fleet.KindRack)
+		h.server.Add(netbox.CollectionRacks, map[string]any{"id": float64(102), "name": "Example new rack", "site": map[string]any{"id": 2}, "location": nil})
+		operator := func() *unstructured.Unstructured {
+			rack := fleetObject(fleet.KindRack, h.namespace, name, map[string]any{"displayName": "Example new rack", "facilityRef": map[string]any{"name": testFacility}})
+			rack.SetLabels(map[string]string{"example.org/owner": "operator"})
+			return rack
+		}
+		attempts := 0
+		h.recorder.beforeApply = func(kind, target string) {
+			Expect(target).To(Equal(name))
+			attempts++
+			if attempts == 1 {
+				Expect(k8sClient.Create(ctx, operator(), client.FieldOwner("example-operator"))).To(Succeed())
+			}
+		}
+		h.recorder.afterApply = func(kind, target string, response metav1.Object) error {
+			source := h.source()
+			source.Spec.Suspend = true
+			Expect(k8sClient.Update(ctx, source)).To(Succeed())
+			source.Status.Conditions = append(source.Status.Conditions, metav1.Condition{Type: "Concurrent", Status: metav1.ConditionTrue, Reason: "Retained", LastTransitionTime: metav1.Now(), Message: "keep"})
+			Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+			return nil
+		}
+		h.recorder.applyError = func(kind, target string) error {
+			if attempts == 2 {
+				return apierrors.NewServiceUnavailable("synthetic release failure")
+			}
+			return nil
+		}
+		_, err := h.reconcile()
+		Expect(apierrors.IsConflict(err)).To(BeTrue())
+		Expect(attempts).To(Equal(2))
+		rack := operator()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(rack), rack)).To(Succeed())
+		source := h.source()
+		Expect(source.Status.PendingReleases).To(HaveLen(1))
+		Expect(source.Status.PendingReleases[0].UID).To(Equal(string(rack.GetUID())))
+		Expect(condition(source, "Concurrent").Message).To(Equal("keep"))
+		h.recorder = &writeRecorder{}
+		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), SharedWrite: h.r.SharedWrite}
 		syntheticProfile(h)
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(BeEmpty())
+		Expect(h.source().Status.PendingReleases).To(HaveLen(1))
+		if replaced {
+			Expect(k8sClient.Delete(ctx, rack)).To(Succeed())
+			rack = operator()
+			Expect(k8sClient.Create(ctx, rack, client.FieldOwner("example-operator"))).To(Succeed())
+		}
+		source = h.source()
+		source.Spec.Suspend = false
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		h.r.SharedWrite.Generation = source.Generation
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.source().Status.PendingReleases).To(BeEmpty())
+		Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("release-only"))
+		if replaced {
+			Expect(h.recorder.Applies()).To(BeEmpty())
+		} else {
+			Expect(h.recorder.Applies()).To(Equal([]string{fleet.KindRack + "/" + name}))
+		}
+		rack = operator()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(rack), rack)).To(Succeed())
+		Expect(rack.GetLabels()).To(Equal(map[string]string{"example.org/owner": "operator"}))
+		Expect(plan.AppliedBy(rack, plan.FieldManager)).To(BeFalse())
+		Expect(rack.Object["spec"]).To(Equal(operator().Object["spec"]))
+	}, Entry("same UID", false), Entry("replacement UID", true))
+
+	It("verifies a shared update, rejects a stale Fleet version and converges without replay", func() {
+		startReviewedProjectionEnvironment()
+		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+		h.server.Set(netbox.CollectionRacks, 101, "name", "Example revised rack")
+		h.recorder.beforeApply = func(kind, name string) {
+			Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("shared authority sha256:"))
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(fleet.GVK(kind))
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: name}, obj)).To(Succeed())
+			labels := obj.GetLabels()
+			labels["example.org/race"] = "yes"
+			obj.SetLabels(labels)
+			Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+		}
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("uncertain"))
+		h.recorder.beforeApply = nil
+		h.server.Add(netbox.CollectionRacks, map[string]any{"id": float64(102), "name": "Example new rack", "site": map[string]any{"id": 2}, "location": nil})
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied))
+		Expect(len(h.list(fleet.KindRack))).To(Equal(3), "%+v", h.source().Status.Records)
+		writes := len(h.recorder.Applies())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(writes))
+		h.r.SharedWrite.MappingRV = "stale"
+		h.server.Set(netbox.CollectionRacks, 101, "name", "Example changed rack")
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("requalify"))
+		Expect(h.recorder.Applies()).To(HaveLen(writes))
+		suspended := h.source()
+		suspended.Spec.Suspend = true
+		Expect(k8sClient.Update(ctx, suspended)).To(Succeed())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionReady).Reason).To(Equal(ReasonSuspended))
+		h.r.SharedWrite = nil
+		h.r.PhysicalSourceID = ""
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(writes))
+	})
+	It("observes both sites of an ordinary Create source without marking the other site's records missing", func() {
+		h, pins, _ := ordinaryTwoSiteFixture()
 		before := h.source()
 		writes := len(h.recorder.Applies())
-		pins := ObservePins{Source: client.ObjectKeyFromObject(source), UID: string(source.UID), System: testSystem, URL: h.server.RootURL(), Target: h.namespace, Revision: mapping.Spec.Revision, Schema: h.r.PhysicalSchemaSHA256, Sites: []int64{2, 1}}
 		observe := func() (ObserveSummary, error) {
 			return observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
 		}

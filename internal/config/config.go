@@ -52,19 +52,34 @@ type NetBoxSourceOperator struct {
 
 // FleetConfig configures the Fleet inventory API this controller writes to.
 type FleetConfig struct {
-	PhysicalFleetSchemaMode   string `json:"physicalFleetSchemaMode,omitempty"`
-	PhysicalSourceID          string `json:"physicalSourceID,omitempty"`
-	PhysicalSourceURL         string `json:"physicalSourceURL,omitempty"`
-	PhysicalSiteID            int64  `json:"physicalSiteID,omitempty"`
-	PhysicalTargetNamespace   string `json:"physicalTargetNamespace,omitempty"`
-	PhysicalSchemaSHA256      string `json:"physicalSchemaSHA256,omitempty"`
-	PhysicalFleetSchemaSHA256 string `json:"physicalFleetSchemaSHA256,omitempty"`
+	SharedPhysicalWrite       *SharedPhysicalWrite `json:"sharedPhysicalWrite,omitempty"`
+	PhysicalFleetSchemaMode   string               `json:"physicalFleetSchemaMode,omitempty"`
+	PhysicalSourceID          string               `json:"physicalSourceID,omitempty"`
+	PhysicalSourceURL         string               `json:"physicalSourceURL,omitempty"`
+	PhysicalSiteID            int64                `json:"physicalSiteID,omitempty"`
+	PhysicalTargetNamespace   string               `json:"physicalTargetNamespace,omitempty"`
+	PhysicalSchemaSHA256      string               `json:"physicalSchemaSHA256,omitempty"`
+	PhysicalFleetSchemaSHA256 string               `json:"physicalFleetSchemaSHA256,omitempty"`
 	// KubeconfigPath points at the Milo provider project control plane that
 	// serves fleet.datumapis.com inventory. When empty, the controller's own
 	// API server is used, which suits local development with the vendored
 	// Fleet CRDs installed. NetBox tokens never leave the controller's own
 	// API server.
 	KubeconfigPath string `json:"kubeconfigPath,omitempty"`
+}
+
+// +k8s:deepcopy-gen=true
+type SharedPhysicalWrite struct {
+	Namespace              string  `json:"namespace"`
+	Name                   string  `json:"name"`
+	UID                    string  `json:"uid"`
+	Generation             int64   `json:"generation"`
+	SourceID               string  `json:"sourceID"`
+	URL                    string  `json:"url"`
+	Target                 string  `json:"target"`
+	Sites                  []int64 `json:"sites"`
+	MappingRevision        string  `json:"mappingRevision"`
+	MappingResourceVersion string  `json:"mappingResourceVersion"`
 }
 
 // FleetRestConfig returns the *rest.Config for the Fleet inventory API.

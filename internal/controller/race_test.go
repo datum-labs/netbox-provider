@@ -24,6 +24,29 @@ import (
 var _ = Describe("another writer between plan and apply", func() {
 	rackName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "100"}, fleet.KindRack)
 
+	It("merges a pending release once and never transfers it to a replacement source", func() {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		stale := h.source()
+		entry := netboxv1alpha1.PendingRelease{Kind: fleet.KindRack, Namespace: h.namespace, Name: rackName, UID: "example-first", Since: metav1.Now()}
+		other := entry
+		other.UID = "example-other"
+		current := h.source()
+		current.Status.PendingReleases = []netboxv1alpha1.PendingRelease{other}
+		Expect(k8sClient.Status().Update(ctx, current)).To(Succeed())
+		for range 2 {
+			Expect(h.r.recordPendingRelease(ctx, stale, entry)).To(Succeed())
+		}
+		pending := h.source().Status.PendingReleases
+		Expect(pending).To(HaveLen(2))
+		Expect(pending[0].UID).To(Equal(other.UID))
+		Expect(pending[1].UID).To(Equal(entry.UID))
+		Expect(k8sClient.Delete(ctx, current)).To(Succeed())
+		replacement := &netboxv1alpha1.NetBoxSource{ObjectMeta: metav1.ObjectMeta{Namespace: current.Namespace, Name: current.Name}, Spec: current.Spec}
+		Expect(k8sClient.Create(ctx, replacement)).To(Succeed())
+		Expect(h.r.recordPendingRelease(ctx, stale, entry)).To(MatchError(ContainSubstring("replacement source")))
+		Expect(h.source().Status.PendingReleases).To(BeEmpty())
+	})
+
 	// once runs f the first time an apply targets kind/name.
 	once := func(h *harness, kind, name string, f func()) {
 		var done sync.Once

@@ -244,7 +244,7 @@ func (b *builder) preparePhysical() {
 		}
 		current := existing[candidate.Key()]
 		if current == nil {
-			if b.in.Snapshot.Physical != nil {
+			if b.in.Snapshot.Physical != nil && !b.in.SharedOrdinaryCreates {
 				candidate.Action, candidate.Reason, candidate.Message = ActionUnresolved, physicalReason, "projection requires an existing provider-owned record"
 			}
 			continue
