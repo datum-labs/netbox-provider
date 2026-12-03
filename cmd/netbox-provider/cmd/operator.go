@@ -135,9 +135,13 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 			}
 
 			if err = (&controller.NetBoxSourceReconciler{
-				Client:    mgr.GetClient(),
-				APIReader: mgr.GetAPIReader(),
-				Fleet:     fleetClient,
+				Client:            mgr.GetClient(),
+				APIReader:         mgr.GetAPIReader(),
+				Fleet:             fleetClient,
+				PhysicalSourceID:  serverConfig.Fleet.PhysicalSourceID,
+				PhysicalSourceURL: serverConfig.Fleet.PhysicalSourceURL, PhysicalSiteID: serverConfig.Fleet.PhysicalSiteID, PhysicalTargetNamespace: serverConfig.Fleet.PhysicalTargetNamespace,
+				PhysicalSchemaSHA256:      serverConfig.Fleet.PhysicalSchemaSHA256,
+				PhysicalFleetSchemaSHA256: serverConfig.Fleet.PhysicalFleetSchemaSHA256,
 			}).SetupWithManager(mgr); err != nil {
 				return fmt.Errorf("creating NetBoxSource controller: %w", err)
 			}

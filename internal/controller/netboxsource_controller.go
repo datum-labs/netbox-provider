@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
 	netboxv1alpha1 "go.miloapis.com/netbox-provider/api/v1alpha1"
 	"go.miloapis.com/netbox-provider/internal/fleet"
@@ -112,7 +114,10 @@ const (
 // an uncached client so plans are made against current state. The reconciler
 // never calls Update, Patch or Delete on a Fleet record.
 type NetBoxSourceReconciler struct {
-	Client client.Client
+	PhysicalSourceID, PhysicalSchemaSHA256, PhysicalFleetSchemaSHA256 string
+	PhysicalSourceURL, PhysicalTargetNamespace                        string
+	PhysicalSiteID                                                    int64
+	Client                                                            client.Client
 	// APIReader reads Secrets without caching them cluster-wide.
 	APIReader client.Reader
 	Fleet     client.Client
@@ -214,7 +219,15 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		}
 		return ctrl.Result{}, reconcile.TerminalError(err)
 	}
-	snapshot, err := reader.Snapshot(ctx, netbox.Scope{SiteIDs: source.Spec.Scope.SiteIDs}, r.now())
+	scope := netbox.Scope{SiteIDs: source.Spec.Scope.SiteIDs}
+	if r.PhysicalSourceID != "" && r.PhysicalSourceID == source.Spec.SourceID {
+		scope.PhysicalProfile = true
+		scope.SchemaSHA256 = r.PhysicalSchemaSHA256
+		if r.PhysicalSourceURL != source.Spec.URL || r.PhysicalTargetNamespace != source.Spec.Target.Namespace || len(scope.SiteIDs) != 1 || scope.SiteIDs[0] != r.PhysicalSiteID {
+			scope.SchemaSHA256 = ""
+		}
+	}
+	snapshot, err := reader.Snapshot(ctx, scope, r.now())
 	if errors.Is(err, netbox.ErrCredentialsRejected) {
 		retry := max(rejectedCredentialsInterval, interval(source))
 		r.rememberRejected(req.NamespacedName, source.Generation, token, retry)
@@ -242,6 +255,9 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 
 	// Read Fleet. Every kind must list completely before a plan is made.
 	existing, err := r.observeFleet(ctx, source.Spec.Target.Namespace)
+	if err == nil && scope.PhysicalProfile {
+		err = r.checkPhysicalSchema(ctx)
+	}
 	if err != nil {
 		message := "Fleet read failed; existing state is unknown: " + err.Error()
 		set(ConditionFleetObserved, metav1.ConditionUnknown, ReasonReadFailed, message)
@@ -254,10 +270,22 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		return ctrl.Result{}, fmt.Errorf("reading Fleet: %w", err)
 	}
 	set(ConditionFleetObserved, metav1.ConditionTrue, ReasonObserved, "listed existing inventory in the target namespace")
+	status.LastObservation = &netboxv1alpha1.ObservationSummary{
+		SnapshotDigest:  snapshot.Digest(),
+		ObservedAt:      metav1.NewTime(snapshot.ObservedAt),
+		MappingRevision: mapping.Spec.Revision,
+		Counts:          snapshot.Counts(),
+	}
+	if source.Spec.Mode == netboxv1alpha1.SourceModeCreate && len(status.PendingReleases) > 0 {
+		set(ConditionApplied, metav1.ConditionUnknown, ReasonReleasePending, "checking pending releases before planning writes")
+		if err := r.updateStatus(ctx, &source); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	// Retry releases an earlier reconcile left pending before planning, so a
 	// record another writer created is never planned as this controller's.
-	held := r.retryReleases(ctx, &source, source.Spec.Mode == netboxv1alpha1.SourceModeCreate)
+	held, releaseStopped := r.retryReleases(ctx, &source, source.Spec.Mode == netboxv1alpha1.SourceModeCreate)
 
 	p := plan.Build(plan.Input{
 		System:    source.Spec.SourceID,
@@ -267,18 +295,15 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		Existing:  existing,
 		Held:      held,
 	})
-	status.LastObservation = &netboxv1alpha1.ObservationSummary{
-		SnapshotDigest:  snapshot.Digest(),
-		ObservedAt:      metav1.NewTime(snapshot.ObservedAt),
-		MappingRevision: mapping.Spec.Revision,
-		Counts:          snapshot.Counts(),
-	}
 
 	created, updated, uncertain := 0, 0, 0
 	var interim map[string][]string
 	requeue := interval(source)
 	creates, updates := p.Count(plan.ActionCreate), p.Count(plan.ActionUpdate)
 	switch {
+	case releaseStopped:
+		set(ConditionApplied, metav1.ConditionUnknown, ReasonReleasePending, "release not verified; no further Fleet writes until re-observation")
+		requeue = pollInterval
 	case source.Spec.Mode != netboxv1alpha1.SourceModeCreate:
 		set(ConditionApplied, metav1.ConditionFalse, ReasonObserveOnly,
 			fmt.Sprintf("%d records would be created and %d updated; set spec.mode to Create to opt in to writes", creates, updates))
@@ -312,6 +337,9 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 
 	r.summarize(&source, p)
 	r.reportCableReferences(&source, p, existing, interim, uncertain, set)
+	if releaseStopped {
+		set(ConditionCableReferencesDelivered, metav1.ConditionUnknown, ReasonReleasePending, "release not verified; Fleet state must be re-observed")
+	}
 	logPlan(logger, p)
 	blocked := status.Plan.Quarantined + status.Plan.Unresolved
 	switch {
@@ -486,10 +514,10 @@ func (r *NetBoxSourceReconciler) observeFleet(ctx context.Context, namespace str
 
 // apply writes planned records in dependency order. Every write is a
 // server-side apply under plan.FieldManager, never forced: a create for a
-// missing record, and an update, preconditioned on the observed UID, for a
+// missing record, and an update, preconditioned on the observed UID and RV, for a
 // record this controller applied before. A field another manager owns is a
 // conflict, which quarantines the record instead of taking the field. A write
-// that fails ambiguously is counted uncertain; its dependents are skipped
+// that fails ambiguously is counted uncertain; all further writes are skipped
 // until a later reconcile re-observes Fleet.
 //
 // A create that lands on a record another writer made is undone by releasing
@@ -502,51 +530,61 @@ func (r *NetBoxSourceReconciler) observeFleet(ctx context.Context, namespace str
 // If one is not, the interim stays until a later reconcile writes it.
 func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alpha1.NetBoxSource, p *plan.Plan) (int, int, int, map[string][]string) {
 	logger := log.FromContext(ctx)
-	created, updated, uncertain := 0, 0, 0
-	// blocked maps a target key to true when its write outcome is unknown
-	// and false when it definitely was not written.
+	created, updated := 0, 0
+	// blocked contains targets whose writes were definitely rejected or skipped.
 	blocked := map[string]bool{}
-	var staged []*plan.Candidate
+	var staged []stagedDevice
+	interim := map[string][]string{}
 	for _, kind := range fleet.WriteKinds {
 		for _, c := range p.Candidates {
 			if c.Kind != kind || (c.Action != plan.ActionCreate && c.Action != plan.ActionUpdate) {
 				continue
 			}
-			depUnknown, depBlocked := false, false
+			depBlocked := false
 			for _, dep := range c.DependsOn {
-				if unknown, ok := blocked[dep]; ok {
+				if blocked[dep] {
 					depBlocked = true
-					depUnknown = depUnknown || unknown
 				}
 			}
-			if depUnknown {
-				blocked[c.Key()] = true
-				c.Message = "a dependency's write outcome is unknown; retried after re-observation"
-				uncertain++
-				continue
-			}
 			if depBlocked {
-				blocked[c.Key()] = false
+				blocked[c.Key()] = true
 				c.Action, c.Reason, c.Message = plan.ActionUnresolved, plan.ReasonDependencyBlocked, "a dependency was not written"
 				continue
 			}
 			creating := c.Action == plan.ActionCreate
 			if creating && len(source.Status.PendingReleases) >= maxPendingReleases {
-				blocked[c.Key()] = false
+				blocked[c.Key()] = true
 				c.Action, c.Reason, c.Message = plan.ActionUnresolved, ReasonReleasePending, "not created while status.pendingReleases is full"
 				continue
 			}
 			obj := c.Object.DeepCopy()
 			if c.Interim != nil && !creating {
 				obj = c.Interim.DeepCopy()
-				staged = append(staged, c)
 			}
-			if !creating {
-				obj.SetUID(c.ExistingUID)
+			var err error
+			var foreign bool
+			if creating {
+				annotations := obj.GetAnnotations()
+				annotations[plan.AnnotationAppliedDigest] = plan.UnconfirmedCreateDigest
+				obj.SetAnnotations(annotations)
+				err = r.Fleet.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(plan.FieldManager))
+				if err == nil {
+					ownership := readOwnership(obj)
+					if !ownership.known || !ownership.ownsDigest || obj.GetUID() == "" || obj.GetResourceVersion() == "" || obj.GetAnnotations()[plan.AnnotationAppliedDigest] != plan.UnconfirmedCreateDigest {
+						c.Message = "create response did not establish ownership; no confirmation or release is authorized"
+						return created, updated, 1, interim
+					}
+					foreign = ownership.foreign
+					if !foreign && !r.confirmCreate(ctx, c.Object, obj) {
+						c.Message = "create confirmation not verified; re-observe before any further write"
+						return created, updated, 1, interim
+					}
+				}
+			} else {
+				err = r.applyExisting(ctx, obj, c.ExistingUID, c.ExistingRV)
 			}
-			err := r.Fleet.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(plan.FieldManager))
 			switch {
-			case err == nil && creating && appliedOver(obj):
+			case err == nil && creating && foreign:
 				// Another writer created this name between observation and
 				// apply, and the apply merged into it. Server-side apply has no
 				// create-only precondition, so the write is undone instead:
@@ -554,8 +592,6 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 				// this controller owned, leaving the record as its writer made it.
 				c.Action, c.Reason = plan.ActionQuarantined, plan.ReasonNameConflict
 				if releaseErr := r.release(ctx, obj); releaseErr != nil {
-					blocked[c.Key()] = true
-					uncertain++
 					c.Message = "another writer created this record while it was being applied, and releasing this controller's fields failed; the release is retried by later reconciles: " + truncate(apiMessage(releaseErr), 160)
 					// Record the release before any further effect: until it
 					// succeeds, the record carries this controller's labels and
@@ -566,17 +602,10 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 					})
 					if err := r.updateStatus(ctx, source); err != nil {
 						logger.Error(err, "recording a pending release failed; no further records are written", "kind", kind, "name", c.Name, "uid", obj.GetUID())
-						// Staged Devices whose interim landed stay interim.
-						interim := map[string][]string{}
-						for _, s := range staged {
-							if s.Action == actionUpdated {
-								interim[s.Key()] = waitingFor(s, nil)
-							}
-						}
-						return created, updated, uncertain, interim
 					}
+					return created, updated, 1, interim
 				} else {
-					blocked[c.Key()] = false
+					blocked[c.Key()] = true
 					c.Message = "another writer created this record while it was being applied; this controller's fields were released, and it is not adopted"
 				}
 				logger.Info("applied over a record another writer created", "kind", kind, "name", c.Name)
@@ -584,18 +613,22 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 				c.Action, c.Reason, c.Message = actionCreated, "Created", ""
 				created++
 			case err == nil:
+				if c.Interim != nil {
+					staged = append(staged, stagedDevice{c, obj.GetResourceVersion()})
+					interim[c.Key()] = waitingFor(c, nil)
+					continue
+				}
 				c.Action, c.Reason, c.Message = actionUpdated, "Updated", ""
 				updated++
 			case isFieldManagerConflict(err):
 				c.Action, c.Reason, c.Message = plan.ActionQuarantined, plan.ReasonApplyConflict, truncate(conflictMessage(err), 256)
-				blocked[c.Key()] = false
+				blocked[c.Key()] = true
 				logger.Info("apply conflict; ownership is never forced", "kind", kind, "name", c.Name, "conflicts", conflictMessage(err))
-			case !creating && isUIDMismatch(err):
+			case !creating && (isUIDMismatch(err) || apierrors.IsConflict(err)):
 				// The record was deleted or replaced after it was observed. The
 				// UID precondition kept the apply off the replacement.
-				blocked[c.Key()] = true
-				c.Message = "the record was replaced or deleted after it was observed; re-observed before any retry"
-				uncertain++
+				c.Message = "the record changed, was replaced or deleted after it was observed; re-observed before any retry"
+				return created, updated, 1, interim
 			case apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsBadRequest(err):
 				// A definite rejection: nothing was written.
 				reason := "Rejected"
@@ -603,44 +636,106 @@ func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alph
 					reason = plan.ReasonImmutableChanged
 				}
 				c.Action, c.Reason, c.Message = plan.ActionQuarantined, reason, truncate(apiMessage(err), 256)
-				blocked[c.Key()] = false
-			default:
 				blocked[c.Key()] = true
+			default:
 				c.Message = "write outcome unknown: " + truncate(apiMessage(err), 200)
-				uncertain++
 				logger.Info("write outcome unknown", "kind", kind, "name", c.Name)
+				return created, updated, 1, interim
 			}
 		}
 	}
-	stagedUncertain, interim := r.completeStaged(ctx, p, staged)
-	return created, updated, uncertain + stagedUncertain, interim
+	finished, uncertain := r.completeStaged(ctx, p, staged, interim)
+	return created, updated + finished, uncertain, interim
+}
+
+type stagedDevice struct {
+	candidate *plan.Candidate
+	version   string
+}
+
+func (r *NetBoxSourceReconciler) confirmCreate(ctx context.Context, desired, first *unstructured.Unstructured) bool {
+	want := desired.GetAnnotations()[plan.AnnotationAppliedDigest]
+	if want == "" || want == plan.UnconfirmedCreateDigest {
+		return false
+	}
+	confirmed := desired.DeepCopy()
+	err := r.applyExisting(ctx, confirmed, first.GetUID(), first.GetResourceVersion())
+	if apierrors.IsConflict(err) && !isFieldManagerConflict(err) {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(first.GroupVersionKind())
+		if r.Fleet.Get(ctx, client.ObjectKeyFromObject(first), live) != nil || !onlyStatusChanged(first, live) {
+			return false
+		}
+		confirmed = desired.DeepCopy()
+		err = r.applyExisting(ctx, confirmed, first.GetUID(), live.GetResourceVersion())
+	}
+	return err == nil && confirmed.GetAnnotations()[plan.AnnotationAppliedDigest] == want && readOwnership(confirmed).ownsDigest
+}
+
+func onlyStatusChanged(first, live *unstructured.Unstructured) bool {
+	ownership := readOwnership(live)
+	if live.GetUID() != first.GetUID() || live.GetResourceVersion() == "" || live.GetResourceVersion() == first.GetResourceVersion() || live.GetAnnotations()[plan.AnnotationAppliedDigest] != plan.UnconfirmedCreateDigest || !ownership.ownsDigest || ownership.foreign {
+		return false
+	}
+	normalize := func(obj *unstructured.Unstructured) (map[string]any, []any) {
+		copy := obj.DeepCopy()
+		copy.SetResourceVersion("")
+		delete(copy.Object, "status")
+		metadata := copy.Object["metadata"].(map[string]any)
+		var status, other []any
+		for _, value := range metadata["managedFields"].([]any) {
+			if value.(map[string]any)["subresource"] == "status" {
+				status = append(status, value)
+			} else {
+				other = append(other, value)
+			}
+		}
+		metadata["managedFields"] = other
+		return copy.Object, status
+	}
+	before, beforeStatus := normalize(first)
+	after, afterStatus := normalize(live)
+	return len(afterStatus) > 0 && reflect.DeepEqual(before, after) && (!reflect.DeepEqual(beforeStatus, afterStatus) || !reflect.DeepEqual(first.Object["status"], live.Object["status"]))
+}
+
+func (r *NetBoxSourceReconciler) applyExisting(ctx context.Context, obj *unstructured.Unstructured, uid types.UID, version string) error {
+	if uid == "" || version == "" {
+		return errors.New("missing observed UID or resourceVersion")
+	}
+	obj.SetUID(uid)
+	obj.SetResourceVersion(version)
+	if err := r.Fleet.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(plan.FieldManager)); err != nil {
+		return err
+	}
+	if obj.GetUID() != uid || obj.GetResourceVersion() == "" {
+		return errors.New("apply response did not confirm the expected UID and resourceVersion")
+	}
+	return nil
 }
 
 // completeStaged applies the planned Device of each interim that was written,
-// once every Cable it waits for is written. It returns how many of those
-// writes have an unknown outcome, and, by Device key, the Devices left
-// interim with the Cables each still waits for.
-func (r *NetBoxSourceReconciler) completeStaged(ctx context.Context, p *plan.Plan, staged []*plan.Candidate) (int, map[string][]string) {
+// once every Cable it waits for is written. It returns completed and uncertain
+// final writes; interim tracks confirmed intermediate writes not yet finalized.
+func (r *NetBoxSourceReconciler) completeStaged(ctx context.Context, p *plan.Plan, staged []stagedDevice, interim map[string][]string) (int, int) {
 	byKey := map[string]*plan.Candidate{}
 	for _, c := range p.Candidates {
 		byKey[c.Key()] = c
 	}
-	uncertain := 0
-	interim := map[string][]string{}
-	for _, c := range staged {
-		if c.Action != actionUpdated {
-			continue
-		}
+	finished := 0
+	for _, device := range staged {
+		c := device.candidate
 		if waiting := waitingFor(c, byKey); len(waiting) > 0 {
 			c.Message = "keeps the old components that " + fleet.KindCable + "/" + waiting[0] + " still names until that Cable is written"
 			interim[c.Key()] = waiting
 			continue
 		}
 		obj := c.Object.DeepCopy()
-		obj.SetUID(c.ExistingUID)
-		err := r.Fleet.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(plan.FieldManager))
+		err := r.applyExisting(ctx, obj, c.ExistingUID, device.version)
 		switch {
 		case err == nil:
+			c.Action, c.Reason, c.Message = actionUpdated, "Updated", ""
+			delete(interim, c.Key())
+			finished++
 			continue
 		case isFieldManagerConflict(err):
 			c.Action, c.Reason, c.Message = plan.ActionQuarantined, plan.ReasonApplyConflict, truncate(conflictMessage(err), 256)
@@ -648,12 +743,13 @@ func (r *NetBoxSourceReconciler) completeStaged(ctx context.Context, p *plan.Pla
 			c.Action, c.Reason, c.Message = plan.ActionQuarantined, "Rejected", truncate(apiMessage(err), 256)
 		default:
 			c.Message = "the interim components were written and removing them has an unknown outcome: " + truncate(apiMessage(err), 160)
-			uncertain++
+			delete(interim, c.Key())
+			return finished, 1
 		}
 		// The interim landed and the planned Device did not.
 		interim[c.Key()] = nil
 	}
-	return uncertain, interim
+	return finished, 0
 }
 
 // waitingFor returns the names of the Cables a staged Device waits for whose
@@ -675,29 +771,42 @@ func waitingFor(c *plan.Candidate, byKey map[string]*plan.Candidate) []string {
 // its record is released, gone, replaced by a record with another UID, or
 // holds nothing this controller applied. Observe mode writes nothing, so its
 // entries wait for Create mode.
-func (r *NetBoxSourceReconciler) retryReleases(ctx context.Context, source *netboxv1alpha1.NetBoxSource, write bool) map[string]string {
+func (r *NetBoxSourceReconciler) retryReleases(ctx context.Context, source *netboxv1alpha1.NetBoxSource, write bool) (map[string]string, bool) {
 	logger := log.FromContext(ctx)
 	held := map[string]string{}
 	var pending []netboxv1alpha1.PendingRelease
+	stopped := false
 	for _, entry := range source.Status.PendingReleases {
+		if stopped {
+			pending = append(pending, entry)
+			if entry.Namespace == source.Spec.Target.Namespace {
+				held[entry.Kind+"/"+entry.Name] = "pending release; not attempted after an uncertain release"
+			}
+			continue
+		}
 		message := "another writer created this record while it was being applied; this controller's fields were released on a later reconcile, and it is not adopted"
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(fleet.GVK(entry.Kind))
 		err := r.Fleet.Get(ctx, client.ObjectKey{Namespace: entry.Namespace, Name: entry.Name}, obj)
+		ownership := readOwnership(obj)
 		keep := false
 		switch {
-		case apierrors.IsNotFound(err) || (err == nil && string(obj.GetUID()) != entry.UID):
+		case apierrors.IsNotFound(err) || (err == nil && entry.UID != "" && obj.GetUID() != "" && string(obj.GetUID()) != entry.UID):
 			logger.Info("pending release dropped: the record is gone or replaced", "kind", entry.Kind, "name", entry.Name)
 			message = "the record this controller had yet to release was deleted or replaced; it is re-observed before anything is written"
 		case err != nil:
 			keep, entry.Message = true, "reading the record failed: "+truncate(apiMessage(err), 160)
-		case !plan.AppliedBy(obj, plan.FieldManager):
+			stopped = true
+		case entry.UID == "" || obj.GetUID() == "" || obj.GetResourceVersion() == "" || !ownership.known:
+			keep, stopped, entry.Message = true, true, "read did not establish UID, resourceVersion and managed field ownership"
+		case !ownership.ours:
 			logger.Info("pending release dropped: this controller owns nothing on the record", "kind", entry.Kind, "name", entry.Name)
 		case !write:
 			keep = true
 		default:
 			if err := r.release(ctx, obj); err != nil {
 				keep, entry.Message = true, truncate(apiMessage(err), 160)
+				stopped = true
 			} else {
 				logger.Info("released this controller's fields on a record another writer created", "kind", entry.Kind, "name", entry.Name)
 			}
@@ -711,19 +820,18 @@ func (r *NetBoxSourceReconciler) retryReleases(ctx context.Context, source *netb
 		}
 	}
 	source.Status.PendingReleases = pending
-	return held
+	return held, stopped
 }
 
 // release applies an empty configuration as plan.FieldManager to the record
-// it just wrote, preconditioned on its UID, so server-side apply removes every
+// it just wrote, preconditioned on its UID and RV, so server-side apply removes every
 // field only this controller owned. Fields another writer also owns stay theirs.
 func (r *NetBoxSourceReconciler) release(ctx context.Context, written *unstructured.Unstructured) error {
 	empty := &unstructured.Unstructured{}
 	empty.SetGroupVersionKind(written.GroupVersionKind())
 	empty.SetNamespace(written.GetNamespace())
 	empty.SetName(written.GetName())
-	empty.SetUID(written.GetUID())
-	return r.Fleet.Apply(ctx, client.ApplyConfigurationFromUnstructured(empty), client.FieldOwner(plan.FieldManager))
+	return r.applyExisting(ctx, empty, written.GetUID(), written.GetResourceVersion())
 }
 
 // isUIDMismatch reports a rejected UID precondition: the record is gone, or
@@ -737,15 +845,55 @@ func isUIDMismatch(err error) bool {
 		(apierrors.IsInvalid(err) && strings.Contains(message, "metadata.uid"))
 }
 
-// appliedOver reports whether a create apply landed on a record that other
-// managers had already written.
-func appliedOver(obj *unstructured.Unstructured) bool {
-	for _, entry := range obj.GetManagedFields() {
-		if entry.Manager != plan.FieldManager {
-			return true
+type fieldOwnership struct {
+	known, ours, foreign, ownsDigest bool
+}
+
+func readOwnership(obj *unstructured.Unstructured) fieldOwnership {
+	var result fieldOwnership
+	raw, _, _ := unstructured.NestedFieldNoCopy(obj.Object, "metadata", "managedFields")
+	entries, _ := raw.([]any)
+	for _, value := range entries {
+		entry, _ := value.(map[string]any)
+		manager, _ := entry["manager"].(string)
+		version, _ := entry["apiVersion"].(string)
+		subresource, present := entry["subresource"]
+		_, validSubresource := subresource.(string)
+		tree, _ := entry["fieldsV1"].(map[string]any)
+		if manager == "" || version == "" || (entry["operation"] != "Apply" && entry["operation"] != "Update") || (present && !validSubresource) || entry["fieldsType"] != "FieldsV1" || !validFieldTree(tree) {
+			return fieldOwnership{}
+		}
+		result.known = true
+		if subresource == "status" {
+			continue
+		}
+		if manager != plan.FieldManager {
+			result.foreign = true
+		} else if entry["operation"] == "Apply" && (!present || subresource == "") {
+			result.ours = true
+			_, owns, _ := unstructured.NestedFieldNoCopy(tree, "f:metadata", "f:annotations", "f:"+plan.AnnotationAppliedDigest)
+			result.ownsDigest = result.ownsDigest || owns
 		}
 	}
-	return false
+	return result
+}
+
+func validFieldTree(tree map[string]any) bool {
+	if len(tree) == 0 {
+		return false
+	}
+	for key, value := range tree {
+		child, ok := value.(map[string]any)
+		if !ok || (len(child) > 0 && (key == "." || !validFieldTree(child))) {
+			return false
+		}
+		if key != "." {
+			if _, err := fieldpath.DeserializePathElement(key); err != nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isFieldManagerConflict(err error) bool {

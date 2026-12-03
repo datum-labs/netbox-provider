@@ -79,6 +79,8 @@ func (r *NetBoxSourceReconciler) reportCableReferences(source *netboxv1alpha1.Ne
 		interimMessage = fmt.Sprintf("%d Devices still hold old components until the Cables they wait for are written: %s; see status.interimDevices", n, listNames(names, int(n)))
 	}
 	switch {
+	case uncertain > 0:
+		set(ConditionCableReferencesDelivered, metav1.ConditionUnknown, ReasonApplyUncertain, "some writes have an unknown outcome")
 	case len(refs) > 0:
 		var names []string
 		for _, ref := range refs {
@@ -95,8 +97,6 @@ func (r *NetBoxSourceReconciler) reportCableReferences(source *netboxv1alpha1.Ne
 		set(ConditionCableReferencesDelivered, metav1.ConditionFalse, ReasonUndeliveredReferences, message)
 	case interimMessage != "":
 		set(ConditionCableReferencesDelivered, metav1.ConditionFalse, ReasonInterimDevices, interimMessage)
-	case uncertain > 0:
-		set(ConditionCableReferencesDelivered, metav1.ConditionUnknown, ReasonApplyUncertain, "some writes have an unknown outcome")
 	default:
 		set(ConditionCableReferencesDelivered, metav1.ConditionTrue, ReasonDelivered, "every Cable names components its Device has")
 	}

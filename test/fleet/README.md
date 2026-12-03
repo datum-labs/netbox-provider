@@ -23,3 +23,9 @@ The envtest suite checks the sha256, so re-vendoring must update this table and
 `vendoredFleetCRDDigest` in `internal/controller/admission_test.go` together.
 To re-vendor, copy the file from the chosen Fleet commit without editing it, then
 run the [test commands](../../README.md#development).
+
+## Unreleased physical projection candidate
+
+[The candidate manifest](review-candidate/fleet.datumapis.com.yaml) is separate from the older vendored fixture above. It is the unmodified file from the reviewed Fleet working tree based on `deadbe40399819d0b4eb5b14e306ffd850287d85`, **not** the manifest at that commit or a published release. The file diff matched the CRD hunk in the local combined Fleet review patch `fleet-full.patch` (patch SHA-256 `39eb273cb45ab5e270bcd9a5aa5ec63a078188d8704220b0953f4dbe1f902525`). Candidate blob: `202c8db9d4a30fdc9343c37f8c93f2d06bd24b46`; file SHA-256: `e38954265ea45d6ea1b7539fae68e4462c55663d1744fe7d8964708b43271f06`.
+
+The projection and staged-ownership regressions verify the file digest and install it verbatim in a separate disposable envtest server. No synthetic schema fields or status overrides are applied there. The ordinary suite and standalone manifests still use the older fixture.

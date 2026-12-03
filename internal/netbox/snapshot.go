@@ -156,12 +156,13 @@ func deref(s *string) string {
 // is not a transactional database snapshot: counts are checked per
 // collection, but content can change between collections.
 type Snapshot struct {
-	ObservedAt  time.Time    `json:"-"`
-	Sites       []Site       `json:"sites"`
-	Locations   []Location   `json:"locations"`
-	Racks       []Rack       `json:"racks"`
-	DeviceTypes []DeviceType `json:"deviceTypes"`
-	Devices     []Device     `json:"devices"`
+	Physical    *PhysicalObservation `json:"physical,omitempty"`
+	ObservedAt  time.Time            `json:"-"`
+	Sites       []Site               `json:"sites"`
+	Locations   []Location           `json:"locations"`
+	Racks       []Rack               `json:"racks"`
+	DeviceTypes []DeviceType         `json:"deviceTypes"`
+	Devices     []Device             `json:"devices"`
 	// Components holds each component collection's records, keyed by
 	// collection.
 	Components  map[string][]Component `json:"components"`
@@ -208,7 +209,9 @@ func (s *Snapshot) Counts() map[string]int32 {
 
 // Scope narrows a snapshot to NetBox sites.
 type Scope struct {
-	SiteIDs []int64
+	PhysicalProfile bool
+	SchemaSHA256    string
+	SiteIDs         []int64
 }
 
 func (s Scope) filter(key string) url.Values {
@@ -231,6 +234,14 @@ type Reader interface {
 // returns an error and no snapshot.
 func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Snapshot, error) {
 	snapshot := &Snapshot{ObservedAt: now.UTC().Truncate(time.Second), Components: map[string][]Component{}, Templates: map[string][]ComponentTemplate{}}
+	var projection *physicalRead
+	if scope.PhysicalProfile {
+		var err error
+		projection, err = c.qualifyPhysical(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
+	}
 	steps := []struct {
 		collection string
 		filter     url.Values
@@ -283,6 +294,18 @@ func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Sna
 		}
 		if err := step.decode(raw); err != nil {
 			return nil, fmt.Errorf("%s: %w", step.collection, err)
+		}
+		if projection != nil {
+			if err := projection.collect(step.collection, raw); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if projection != nil {
+		var err error
+		snapshot.Physical, err = projection.finish(snapshot)
+		if err != nil {
+			return nil, err
 		}
 	}
 	// Records the scoped devices refer to are read by ID, a bounded number

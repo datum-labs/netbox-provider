@@ -41,7 +41,13 @@ func ownedListItems(obj *unstructured.Unstructured) *metav1.FieldsV1 {
 				key[k] = item.(map[string]any)[k]
 			}
 			data, _ := json.Marshal(key)
-			node["k:"+string(data)] = map[string]any{".": map[string]any{}}
+			itemFields := map[string]any{".": map[string]any{}}
+			if path == "spec.components" {
+				for name := range item.(map[string]any) {
+					itemFields["f:"+name] = map[string]any{}
+				}
+			}
+			node["k:"+string(data)] = itemFields
 		}
 	}
 	data, _ := json.Marshal(fields)
