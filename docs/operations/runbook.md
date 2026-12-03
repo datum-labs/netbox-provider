@@ -181,7 +181,11 @@ source ID holds that source rather than falling back to ordinary Create.
    Run `observe-shared-physical` under the deployed identity, using the exact
    source, both mapped sites and independently reviewed schema pins. Review
    held and retained records, not just update counts. Check for pending
-   releases: shared writes stop while any remain. Do not clear status by hand.
+   releases: the qualified shared writer spends an entire pass retrying only
+   those releases. It re-reads ownership and checks the recorded Fleet UID;
+   a replacement is never patched. A fresh observation is required before
+   any forward apply. Do not clear status by hand or switch to ordinary Create
+   to drain the queue.
    Repeat Observe with this release: earlier enrichment-only counts did not
    authorize ordinary creates. The new `creates` count covers baseline records;
    physical fields are added only after an existing binding is qualified.
@@ -209,7 +213,14 @@ source ID holds that source rather than falling back to ordinary Create.
    is not success, nor is inventory convergence evidence of free capacity.
 5. To stop: suspend the source and drain the manager, verifying the old
    leader has stopped before removing the option or rolling the binary back.
-   Suspension cannot cancel an already submitted API request. Inspect Fleet
+   Suspension cannot cancel an already submitted API request. If a create
+   raced another writer, the in-flight reconcile still attempts to release
+   its own fields at the UID and version returned by that apply. A failed
+   release stays on the original source; suspended reconciles do not retry it.
+   To recover, keep shared mode configured, requalify both sites and the
+   mapping, and review and pin the resumed source generation under the same
+   Lease. Resuming authorizes normal shared writes after cleanup and a fresh
+   plan; keep it suspended if those writes are not approved. Inspect Fleet
    and pending releases read-only. Do **not** delete or reverse-apply inventory.
    Keep the source suspended or in Observe while reviewing the ordinary plan:
    omitting previously owned fields in SSA can remove them. Resume ordinary

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -291,7 +293,7 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 
 	// Retry releases an earlier reconcile left pending before planning, so a
 	// record another writer created is never planned as this controller's.
-	held, releaseStopped := r.retryReleases(ctx, &source, source.Spec.Mode == netboxv1alpha1.SourceModeCreate)
+	held, releaseStopped := r.retryReleases(ctx, &source, source.Spec.Mode == netboxv1alpha1.SourceModeCreate, nil)
 
 	p := plan.Build(plan.Input{
 		System:    source.Spec.SourceID,
@@ -323,7 +325,10 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		if err := r.updateStatus(ctx, &source); err != nil {
 			return ctrl.Result{}, err
 		}
-		created, updated, uncertain, interim = r.apply(ctx, &source, p)
+		created, updated, uncertain, interim, err = r.applyGuarded(ctx, &source, p, nil)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		if uncertain > 0 {
 			set(ConditionApplied, metav1.ConditionUnknown, ReasonApplyUncertain,
 				fmt.Sprintf("%d writes have an unknown outcome; they are re-observed before any retry", uncertain))
@@ -550,11 +555,7 @@ func observeFleet(ctx context.Context, reader client.Reader, namespace string) (
 // keeps the old components its existing Cables name, is applied in dependency
 // order. The planned Device follows once every Cable it waits for is written.
 // If one is not, the interim stays until a later reconcile writes it.
-func (r *NetBoxSourceReconciler) apply(ctx context.Context, source *netboxv1alpha1.NetBoxSource, p *plan.Plan) (int, int, int, map[string][]string) {
-	return r.applyGuarded(ctx, source, p, nil)
-}
-
-func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netboxv1alpha1.NetBoxSource, p *plan.Plan, guard func() bool) (int, int, int, map[string][]string) {
+func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netboxv1alpha1.NetBoxSource, p *plan.Plan, guard func() bool) (int, int, int, map[string][]string, error) {
 	logger := log.FromContext(ctx)
 	created, updated := 0, 0
 	// blocked contains targets whose writes were definitely rejected or skipped.
@@ -579,7 +580,7 @@ func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netbo
 			}
 			creating := c.Action == plan.ActionCreate
 			if guard != nil && !guard() {
-				return created, updated, 1, interim
+				return created, updated, 1, interim, nil
 			}
 			if creating && len(source.Status.PendingReleases) >= maxPendingReleases {
 				blocked[c.Key()] = true
@@ -601,12 +602,12 @@ func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netbo
 					ownership := readOwnership(obj)
 					if !ownership.known || !ownership.ownsDigest || obj.GetUID() == "" || obj.GetResourceVersion() == "" || obj.GetAnnotations()[plan.AnnotationAppliedDigest] != plan.UnconfirmedCreateDigest {
 						c.Message = "create response did not establish ownership; no confirmation or release is authorized"
-						return created, updated, 1, interim
+						return created, updated, 1, interim, nil
 					}
 					foreign = ownership.foreign
 					if !foreign && !r.confirmCreate(ctx, c.Object, obj, guard) {
 						c.Message = "create confirmation not verified; re-observe before any further write"
-						return created, updated, 1, interim
+						return created, updated, 1, interim, nil
 					}
 				}
 			} else {
@@ -620,25 +621,16 @@ func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netbo
 				// applying an empty configuration releases every field only
 				// this controller owned, leaving the record as its writer made it.
 				c.Action, c.Reason = plan.ActionQuarantined, plan.ReasonNameConflict
-				var releaseErr error
-				if guard != nil && !guard() {
-					releaseErr = errors.New("shared write authority changed")
-				} else {
-					releaseErr = r.release(ctx, obj)
-				}
-				if releaseErr != nil {
+				if releaseErr := r.release(ctx, obj); releaseErr != nil {
 					c.Message = "another writer created this record while it was being applied, and releasing this controller's fields failed; the release is retried by later reconciles: " + truncate(apiMessage(releaseErr), 160)
 					// Record the release before any further effect: until it
 					// succeeds, the record carries this controller's labels and
 					// fields, and only this entry keeps it from being adopted.
-					source.Status.PendingReleases = append(source.Status.PendingReleases, netboxv1alpha1.PendingRelease{
+					err := r.recordPendingRelease(ctx, source, netboxv1alpha1.PendingRelease{
 						Kind: kind, Namespace: obj.GetNamespace(), Name: obj.GetName(), UID: string(obj.GetUID()),
 						Since: metav1.NewTime(r.now()), Message: truncate(apiMessage(releaseErr), 160),
 					})
-					if err := r.updateStatus(ctx, source); err != nil {
-						logger.Error(err, "recording a pending release failed; no further records are written", "kind", kind, "name", c.Name, "uid", obj.GetUID())
-					}
-					return created, updated, 1, interim
+					return created, updated, 1, interim, err
 				} else {
 					blocked[c.Key()] = true
 					c.Message = "another writer created this record while it was being applied; this controller's fields were released, and it is not adopted"
@@ -664,7 +656,7 @@ func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netbo
 				// The record was deleted or replaced after it was observed. The
 				// UID precondition kept the apply off the replacement.
 				c.Message = "the record changed, was replaced or deleted after it was observed; re-observed before any retry"
-				return created, updated, 1, interim
+				return created, updated, 1, interim, nil
 			case apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsBadRequest(err):
 				// A definite rejection: nothing was written.
 				reason := "Rejected"
@@ -676,12 +668,39 @@ func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netbo
 			default:
 				c.Message = "write outcome unknown: " + truncate(apiMessage(err), 200)
 				logger.Info("write outcome unknown", "kind", kind, "name", c.Name)
-				return created, updated, 1, interim
+				return created, updated, 1, interim, nil
 			}
 		}
 	}
 	finished, uncertain := r.completeStaged(ctx, p, staged, interim, guard)
-	return created, updated + finished, uncertain, interim
+	return created, updated + finished, uncertain, interim, nil
+}
+
+func (r *NetBoxSourceReconciler) recordPendingRelease(ctx context.Context, source *netboxv1alpha1.NetBoxSource, entry netboxv1alpha1.PendingRelease) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var current netboxv1alpha1.NetBoxSource
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(source), &current); err != nil {
+			return err
+		}
+		if source.UID == "" || current.UID != source.UID {
+			return errors.New("cannot record pending release on a replacement source")
+		}
+		if slices.ContainsFunc(current.Status.PendingReleases, func(other netboxv1alpha1.PendingRelease) bool {
+			return other.Kind == entry.Kind && other.Namespace == entry.Namespace && other.Name == entry.Name && other.UID == entry.UID
+		}) {
+			return nil
+		}
+		base := current.DeepCopy()
+		current.Status.PendingReleases = append(current.Status.PendingReleases, entry)
+		if err := r.Client.Status().Patch(ctx, &current, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+		if source.ResourceVersion == base.ResourceVersion {
+			source.ResourceVersion = current.ResourceVersion
+			source.Status.PendingReleases = current.Status.PendingReleases
+		}
+		return nil
+	})
 }
 
 type stagedDevice struct {
@@ -810,7 +829,7 @@ func waitingFor(c *plan.Candidate, byKey map[string]*plan.Candidate) []string {
 // its record is released, gone, replaced by a record with another UID, or
 // holds nothing this controller applied. Observe mode writes nothing, so its
 // entries wait for Create mode.
-func (r *NetBoxSourceReconciler) retryReleases(ctx context.Context, source *netboxv1alpha1.NetBoxSource, write bool) (map[string]string, bool) {
+func (r *NetBoxSourceReconciler) retryReleases(ctx context.Context, source *netboxv1alpha1.NetBoxSource, write bool, guard func() bool) (map[string]string, bool) {
 	logger := log.FromContext(ctx)
 	held := map[string]string{}
 	var pending []netboxv1alpha1.PendingRelease
@@ -842,6 +861,8 @@ func (r *NetBoxSourceReconciler) retryReleases(ctx context.Context, source *netb
 			logger.Info("pending release dropped: this controller owns nothing on the record", "kind", entry.Kind, "name", entry.Name)
 		case !write:
 			keep = true
+		case guard != nil && !guard():
+			keep, stopped, entry.Message = true, true, "shared write authority changed"
 		default:
 			if err := r.release(ctx, obj); err != nil {
 				keep, entry.Message = true, truncate(apiMessage(err), 160)

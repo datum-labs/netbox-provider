@@ -16,6 +16,7 @@ import (
 	"go.miloapis.com/netbox-provider/internal/netbox/netboxtest"
 	"go.miloapis.com/netbox-provider/internal/plan"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -131,6 +132,116 @@ func ordinaryTwoSiteFixture() (*harness, ObservePins, string) {
 }
 
 var _ = Describe("qualified physical projection", func() {
+	It("stops later shared updates when suspended between two candidates", func() {
+		startReviewedProjectionEnvironment()
+		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+		for _, id := range []int{100, 101} {
+			h.server.Set(netbox.CollectionRacks, id, "name", fmt.Sprintf("Example revised rack %d", id))
+		}
+		start := len(h.recorder.Applies())
+		h.recorder.afterApply = func(kind, name string, response metav1.Object) error {
+			if len(h.recorder.Applies()) == start+1 {
+				source := h.source()
+				source.Spec.Suspend = true
+				Expect(k8sClient.Update(ctx, source)).To(Succeed())
+			}
+			return nil
+		}
+		_, err := h.reconcile()
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "stale plan status must not overwrite the source edit")
+		Expect(h.recorder.Applies()[start:]).To(HaveLen(1))
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionReady).Reason).To(Equal(ReasonSuspended))
+		source := h.source()
+		source.Spec.Suspend = false
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("authority does not match"))
+		Expect(h.recorder.Applies()[start:]).To(HaveLen(1))
+		h.r.SharedWrite.Generation = source.Generation
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied))
+		Expect(h.recorder.Applies()[start:]).To(HaveLen(2))
+	})
+
+	DescribeTable("recovers a raced shared create after suspension and restart", func(replaced bool) {
+		startReviewedProjectionEnvironment()
+		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+		name := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "102"}, fleet.KindRack)
+		h.server.Add(netbox.CollectionRacks, map[string]any{"id": float64(102), "name": "Example new rack", "site": map[string]any{"id": 2}, "location": nil})
+		operator := func() *unstructured.Unstructured {
+			rack := fleetObject(fleet.KindRack, h.namespace, name, map[string]any{"displayName": "Example new rack", "facilityRef": map[string]any{"name": testFacility}})
+			rack.SetLabels(map[string]string{"example.org/owner": "operator"})
+			return rack
+		}
+		attempts := 0
+		h.recorder.beforeApply = func(kind, target string) {
+			Expect(target).To(Equal(name))
+			attempts++
+			if attempts == 1 {
+				Expect(k8sClient.Create(ctx, operator(), client.FieldOwner("example-operator"))).To(Succeed())
+			}
+		}
+		h.recorder.afterApply = func(kind, target string, response metav1.Object) error {
+			source := h.source()
+			source.Spec.Suspend = true
+			Expect(k8sClient.Update(ctx, source)).To(Succeed())
+			source.Status.Conditions = append(source.Status.Conditions, metav1.Condition{Type: "Concurrent", Status: metav1.ConditionTrue, Reason: "Retained", LastTransitionTime: metav1.Now(), Message: "keep"})
+			Expect(k8sClient.Status().Update(ctx, source)).To(Succeed())
+			return nil
+		}
+		h.recorder.applyError = func(kind, target string) error {
+			if attempts == 2 {
+				return apierrors.NewServiceUnavailable("synthetic release failure")
+			}
+			return nil
+		}
+		_, err := h.reconcile()
+		Expect(apierrors.IsConflict(err)).To(BeTrue())
+		Expect(attempts).To(Equal(2))
+		rack := operator()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(rack), rack)).To(Succeed())
+		source := h.source()
+		Expect(source.Status.PendingReleases).To(HaveLen(1))
+		Expect(source.Status.PendingReleases[0].UID).To(Equal(string(rack.GetUID())))
+		Expect(condition(source, "Concurrent").Message).To(Equal("keep"))
+		h.recorder = &writeRecorder{}
+		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), SharedWrite: h.r.SharedWrite}
+		syntheticProfile(h)
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(BeEmpty())
+		Expect(h.source().Status.PendingReleases).To(HaveLen(1))
+		if replaced {
+			Expect(k8sClient.Delete(ctx, rack)).To(Succeed())
+			rack = operator()
+			Expect(k8sClient.Create(ctx, rack, client.FieldOwner("example-operator"))).To(Succeed())
+		}
+		source = h.source()
+		source.Spec.Suspend = false
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		h.r.SharedWrite.Generation = source.Generation
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.source().Status.PendingReleases).To(BeEmpty())
+		Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("release-only"))
+		if replaced {
+			Expect(h.recorder.Applies()).To(BeEmpty())
+		} else {
+			Expect(h.recorder.Applies()).To(Equal([]string{fleet.KindRack + "/" + name}))
+		}
+		rack = operator()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(rack), rack)).To(Succeed())
+		Expect(rack.GetLabels()).To(Equal(map[string]string{"example.org/owner": "operator"}))
+		Expect(plan.AppliedBy(rack, plan.FieldManager)).To(BeFalse())
+		Expect(rack.Object["spec"]).To(Equal(operator().Object["spec"]))
+	}, Entry("same UID", false), Entry("replacement UID", true))
+
 	It("verifies a shared update, rejects a stale Fleet version and converges without replay", func() {
 		startReviewedProjectionEnvironment()
 		h, pins, mappingRV := ordinaryTwoSiteFixture()

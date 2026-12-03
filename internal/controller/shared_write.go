@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	api "go.miloapis.com/netbox-provider/api/v1alpha1"
+	"go.miloapis.com/netbox-provider/internal/fleet"
 	"go.miloapis.com/netbox-provider/internal/plan"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +29,11 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 	}
 	hold := func(message string) (ctrl.Result, error) {
 		for _, kind := range []string{ConditionApplied, ConditionReady, ConditionCableReferencesDelivered} {
+			if kind == ConditionReady {
+				if ready := apimeta.FindStatusCondition(source.Status.Conditions, kind); ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == source.Generation {
+					continue
+				}
+			}
 			set(kind, metav1.ConditionUnknown, ReasonNotAttempted, message)
 		}
 		return ctrl.Result{RequeueAfter: pollInterval}, r.updateStatus(ctx, source)
@@ -47,9 +54,6 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 	if obs.source.ResourceVersion != source.ResourceVersion || obs.mapping.ResourceVersion != pins.MappingRV {
 		return hold("shared source or mapping changed; requalify inputs")
 	}
-	if len(source.Status.PendingReleases) > 0 {
-		return hold("pending releases require separate review; no shared writes")
-	}
 	input := obs.input
 	result := plan.Build(input)
 	r.summarize(source, result)
@@ -62,7 +66,15 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 		var mapping api.NetBoxMapping
 		return r.APIReader.Get(ctx, pins.Source, &current) == nil && current.ResourceVersion == source.ResourceVersion && r.APIReader.Get(ctx, client.ObjectKeyFromObject(obs.mapping), &mapping) == nil && mapping.ResourceVersion == pins.MappingRV
 	}
-	if result.Count(plan.ActionUpdate)+result.Count(plan.ActionCreate) > 0 {
+	pending := len(source.Status.PendingReleases) > 0
+	if pending {
+		for _, entry := range source.Status.PendingReleases {
+			if entry.Namespace != pins.Target || !slices.Contains(fleet.WriteKinds, entry.Kind) {
+				return hold("pending release outside shared authority")
+			}
+		}
+	}
+	if pending || result.Count(plan.ActionUpdate)+result.Count(plan.ActionCreate) > 0 {
 		encoded, err := json.Marshal(struct {
 			Authority   *SharedWrite
 			FleetSchema string
@@ -77,7 +89,14 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 		if err := r.updateStatus(ctx, source); err != nil {
 			return ctrl.Result{}, err
 		}
-		_, _, uncertain, interim := r.applyGuarded(ctx, source, result, guard)
+		if pending {
+			r.retryReleases(ctx, source, true, guard)
+			return hold("release-only pass; reobserve before shared writes")
+		}
+		_, _, uncertain, interim, err := r.applyGuarded(ctx, source, result, guard)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
 		r.summarize(source, result)
 		r.reportCableReferences(source, result, input.Existing, interim, uncertain, set)
 		if uncertain > 0 {

@@ -503,6 +503,16 @@ provisional records for operator review, and keep older binaries read-only.
 A pending release whose read lacks identity or readable ownership remains
 pending and stops the pass, including other queued releases.
 
+Shared-mode drift fences forward writes, not compensation for a verified
+foreign merge at the exact UID and resourceVersion just returned. If that
+release fails, an optimistic status patch merges the obligation onto the
+same source UID without publishing a stale plan. Recovery requires an
+unsuspended source and all original shared-mode qualification checks. Each
+retry uses fresh Fleet identity and ownership; the release-only pass ends
+before forward planning can use its now-stale inventory. Generation and
+mapping resourceVersion remain hard authority pins: requalification after
+edits is intentional, including after resuming a suspended source.
+
 **Recovering an `UnconfirmedCreate`:** Put the source in Observe, stop and
 drain any other Create-mode writers, and record the target's UID, version,
 source key and blocked dependents. Check the Fleet API audit history for the
