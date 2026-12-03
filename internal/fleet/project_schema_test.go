@@ -43,10 +43,42 @@ func TestQualificationRejectsSchemaAndRouteDrift(t *testing.T) {
 			t.Errorf("accepted or missed mutation %q", change[0])
 		}
 	}
+	for _, test := range []struct{ old, new, reason string }{
+		{`"3.0.0"`, `"other"`, "unsupported document version"},
+		{`"openapi":`, `"openapi":"other","openapi":`, "invalid JSON document"},
+		{`/devices/{name}`, `/other/{name}`, "missing GET route"},
+		{`"get":{`, `"get":{"unrelated":{},"removed":true,`, ""},
+		{`"$ref":`, `"removed":`, "response reference mismatch"},
+		{`"x-kubernetes-group-version-kind":[`, `"removed":[`, "component GVK mismatch"},
+		{`"x-kubernetes-group-version-kind":{`, `"removed":{`, "route GVK mismatch"},
+	} {
+		mutated := strings.Replace(string(data), test.old, test.new, 1)
+		err := qualifyDocument([]byte(mutated), pin)
+		if mutated == string(data) || (test.reason == "" && err != nil) || (test.reason != "" && (err == nil || err.Error() != diagnostic+test.reason)) {
+			t.Errorf("unexpected qualification result for %q: %v", test.reason, err)
+		}
+	}
+}
+
+func TestMismatchReasonsNeverQualify(t *testing.T) {
+	components := map[string]any{"example": 1}
+	data, err := json.Marshal(components)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := fmt.Sprintf("%x", sha256.Sum256(data))
+	for _, test := range []struct{ inventory, metadata, want string }{
+		{"other", pin, "inventory pin mismatch"}, {pin, "other", "metadata pin mismatch"},
+		{"other", "other", "inventory and metadata pin mismatch"}, {pin, pin, "combined pin mismatch"},
+	} {
+		if err := mismatchReason(components, components, test.inventory, test.metadata); err == nil || err.Error() != diagnostic+test.want {
+			t.Errorf("unexpected reason: %v", err)
+		}
+	}
 }
 
 func TestProjectRequestFailsClosed(t *testing.T) {
-	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusFound, http.StatusOK} {
+	for code, want := range map[int]string{401: "project OpenAPI GET unauthenticated", 403: "project OpenAPI GET forbidden", 404: diagnostic + "HTTP status 404", 302: diagnostic + "HTTP status 302", 200: diagnostic + "invalid JSON document"} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			requests := 0
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,8 +100,43 @@ func TestProjectRequestFailsClosed(t *testing.T) {
 				t.Fatal("unreviewed pin attempted")
 			}
 			err = reader.Qualify(context.Background(), ReviewedProjectSchema)
-			if err == nil || strings.Contains(err.Error(), "private") || requests != 1 {
+			if err == nil || err.Error() != want || requests != 1 {
 				t.Fatalf("unexpected result: %d %v", requests, err)
+			}
+		})
+	}
+}
+
+func TestProjectTransportAndBodyReasons(t *testing.T) {
+	for _, test := range []struct{ name, media, body, reason string }{
+		{"untrusted", "", "", "TLS certificate verification failed"},
+		{"offline", "", "", "TLS/transport request failed"},
+		{"media", "text/html", "private diagnostic", "unexpected media type"},
+		{"size", "application/json", strings.Repeat("x", maxSchemaBytes+1), "document too large"},
+		{"truncated", "application/json", "short", "response read failed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", test.media)
+				if test.name == "truncated" {
+					w.Header().Set("Content-Length", "100")
+				}
+				_, _ = fmt.Fprint(w, test.body)
+			}))
+			defer server.Close()
+			cfg := &rest.Config{Host: server.URL, Transport: server.Client().Transport}
+			if test.name == "untrusted" {
+				cfg.Transport = nil
+			}
+			if test.name == "offline" {
+				server.Close()
+			}
+			reader, err := NewProjectSchema(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := reader.Qualify(context.Background(), ReviewedProjectSchema); err == nil || err.Error() != diagnostic+test.reason {
+				t.Fatalf("unexpected reason: %v", err)
 			}
 		})
 	}
