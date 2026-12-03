@@ -1,0 +1,11 @@
+target:
+  group: apiextensions.k8s.io
+  version: v1
+  kind: CustomResourceDefinition
+  name: devices\.fleet\.datumapis\.com
+patch: |-
+  [
+    {"op":"test","path":"/spec/versions/0/name","value":"v1alpha1"},
+    {"op":"test","path":"/spec/versions/0/schema/openAPIV3Schema/properties/spec/x-kubernetes-validations/1/rule","value":"self.identity == oldSelf.identity"},
+    {"op":"replace","path":"/spec/versions/0/schema/openAPIV3Schema/properties/spec/x-kubernetes-validations/1","value":{"rule":"self.identity == oldSelf.identity || (!has(oldSelf.identity.systemUUID) && has(self.identity.systemUUID) && has(oldSelf.identity.serial) && self.identity.model == oldSelf.identity.model && (has(self.identity.serial) == has(oldSelf.identity.serial) && (!has(self.identity.serial) || self.identity.serial == oldSelf.identity.serial)) && (has(self.identity.manufacturer) == has(oldSelf.identity.manufacturer) && (!has(self.identity.manufacturer) || self.identity.manufacturer == oldSelf.identity.manufacturer)) && (has(self.identity.unidentified) == has(oldSelf.identity.unidentified) && (!has(self.identity.unidentified) || self.identity.unidentified == oldSelf.identity.unidentified)) && (has(self.identity.unidentifiedReason) == has(oldSelf.identity.unidentifiedReason) && (!has(self.identity.unidentifiedReason) || self.identity.unidentifiedReason == oldSelf.identity.unidentifiedReason)))","message":"identity is immutable except for guarded serial-only UUID completion"}}
+  ]
