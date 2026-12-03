@@ -173,7 +173,7 @@ var _ = Describe("qualified physical projection", func() {
 		syntheticProfile(h)
 		Expect(h.r.checkPhysicalSchema(ctx)).To(Succeed())
 		h.r.PhysicalFleetSchemaMode = fleet.ProjectOpenAPIV3
-		h.r.PhysicalFleetSchemaSHA256 = fleet.ReviewedProjectSchema
+		h.r.PhysicalFleetSchemaSHA256 = fleet.CandidateProjectSchema
 		identity, err := server.AddUser(envtest.User{Name: "example-importer"}, nil)
 		Expect(err).NotTo(HaveOccurred())
 		restricted, err := client.New(identity.Config(), client.Options{})

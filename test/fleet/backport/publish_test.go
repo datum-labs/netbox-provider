@@ -1,0 +1,51 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"go.miloapis.com/netbox-provider/internal/fleet"
+	"k8s.io/client-go/rest"
+)
+
+func TestBackportQualification(t *testing.T) {
+	document := publishedSchema()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/openapi/v3/apis/fleet.datumapis.com/v1alpha1" {
+			t.Error("unexpected request")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(document); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	reader, err := fleet.NewProjectSchema(&rest.Config{Host: server.URL, Transport: server.Client().Transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(pin, want string) {
+		t.Helper()
+		err := reader.Qualify(t.Context(), pin)
+		if want == "" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if err == nil || err.Error() != "project OpenAPI: "+want {
+			t.Fatalf("want %s, got %v", want, err)
+		}
+	}
+	check(fleet.ReviewedProjectSchema, "")
+	check(fleet.CandidateProjectSchema, "inventory and metadata pin mismatch")
+	for name, want := range map[string]string{"com.datumapis.fleet.v1alpha1.Device": "inventory pin mismatch", "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta": "metadata pin mismatch"} {
+		component := document.Components.Schemas[name]
+		description := component.Description
+		component.Description += " synthetic drift"
+		check(fleet.ReviewedProjectSchema, want)
+		component.Description = description
+	}
+}
