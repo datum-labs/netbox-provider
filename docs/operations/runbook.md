@@ -130,3 +130,41 @@ min_over_time(netbox_provider_interim_devices[45m]) > 0
 # A Cable names a component its Device no longer has.
 min_over_time(netbox_provider_undelivered_cable_references[45m]) > 0
 ```
+
+## Observe the shared two-site source
+
+Run this only after a reviewed image containing the command is already running.
+Use independently reviewed source, mapping and schema pins, not values derived
+automatically from this observation. Leave the existing Create source, its two
+site mappings and operator configuration intact. In particular, **do not set
+the operator's single-site physical profile**. No token or kubeconfig is an
+argument; the process resolves both clients and the referenced Secret inside
+the existing manager container.
+
+```sh
+kubectl -n "$MANAGER_NAMESPACE" exec deploy/netbox-provider-manager -c manager -- \
+  /netbox-provider observe-shared-physical --config=/etc/netbox-provider/manager/config.yaml \
+  --namespace="$SOURCE_NAMESPACE" --source="$SOURCE_NAME" --source-uid="$SOURCE_UID" \
+  --source-id="$SOURCE_ID" --source-url="$SOURCE_URL" --target-namespace="$TARGET_NAMESPACE" \
+  --site-ids="$SITE_A,$SITE_B" --mapping-revision="$MAPPING_REVISION" \
+  --source-schema="$NETBOX_SCHEMA_SHA256" --fleet-schema="$PROJECT_SCHEMA_SHA256"
+```
+
+The command qualifies project OpenAPI without a CRD fallback. It qualifies
+and checks NetBox rows separately for each site, rejecting overlapping local
+IDs. Only after both succeed does it read catalog and referenced data for
+the union and run the production planner once against the whole Fleet namespace.
+This keeps identity collisions, dependencies and missing records source-wide.
+Pending releases remain held. No status, release, inventory or lease is written.
+Only aggregate candidate actions, non-candidate source records and retained
+records are reported. Exit zero means the comparison completed, not that every
+candidate is eligible. Failure yields no partial plan. The existing controller
+can continue ordinary Create independently; `writes=0` describes the command only.
+
+**Enablement is not implemented by this command.** Record the image revision,
+reviewed pin references, exit status and aggregate summary. Do not enable from
+counts alone. A separate provider and staging review must preserve the single
+writer and ordinary import, retain exact inputs before effects, evaluate holds
+and recompute against fresh UIDs/resource versions (including after conflicts).
+Reobserve after an authorized apply to verify convergence; do not infer it from
+this diagnostic. Do not create a second source or grant broader permissions.

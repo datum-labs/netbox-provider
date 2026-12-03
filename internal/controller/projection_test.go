@@ -13,6 +13,7 @@ import (
 	api "go.miloapis.com/netbox-provider/api/v1alpha1"
 	"go.miloapis.com/netbox-provider/internal/fleet"
 	"go.miloapis.com/netbox-provider/internal/netbox"
+	"go.miloapis.com/netbox-provider/internal/netbox/netboxtest"
 	"go.miloapis.com/netbox-provider/internal/plan"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -92,6 +93,73 @@ func syntheticProfile(h *harness) {
 }
 
 var _ = Describe("qualified physical projection", func() {
+	It("observes both sites of an ordinary Create source without marking the other site's records missing", func() {
+		h := newHarness()
+		data, err := netboxtest.LoadFixture()
+		Expect(err).NotTo(HaveOccurred())
+		for collection := range data {
+			switch collection {
+			case netbox.CollectionSites, netbox.CollectionRacks, netbox.CollectionDeviceTypes, netbox.CollectionManufacturers:
+			default:
+				data[collection] = []map[string]any{}
+			}
+		}
+		data[netbox.CollectionRacks][0]["location"] = nil
+		for _, site := range []int{1, 2} {
+			data[netbox.CollectionDevices] = append(data[netbox.CollectionDevices], map[string]any{"id": 1000 + site, "name": fmt.Sprintf("example-device-%d", site), "site": map[string]any{"id": site}, "location": nil, "rack": nil, "device_type": map[string]any{"id": 500}, "status": map[string]any{"value": "active"}})
+		}
+		h.server = netboxtest.New(data)
+		DeferCleanup(h.server.Close)
+		h.r.HTTPClient = h.server.Client()
+		h.withSourceAndToken(api.SourceModeCreate)
+		source := h.source()
+		source.Spec.Scope.SiteIDs = []int64{1, 2}
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		var mapping api.NetBoxMapping
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &mapping)).To(Succeed())
+		for _, site := range source.Spec.Scope.SiteIDs {
+			mapping.Spec.Facilities = append(mapping.Spec.Facilities, api.FacilityMapping{SourceType: api.PremisesSourceSite, SourceID: site, FacilityRef: api.LocalObjectReference{Name: testFacility}})
+		}
+		Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.list(fleet.KindRack)).To(HaveLen(2))
+		Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
+		Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
+		syntheticProfile(h)
+		before := h.source()
+		writes := len(h.recorder.Applies())
+		pins := ObservePins{Source: client.ObjectKeyFromObject(source), UID: string(source.UID), System: testSystem, URL: h.server.RootURL(), Target: h.namespace, Revision: mapping.Spec.Revision, Schema: h.r.PhysicalSchemaSHA256, Sites: []int64{2, 1}}
+		observe := func() (ObserveSummary, error) {
+			return observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		}
+		result, err := observe()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Retained).To(BeZero())
+		Expect(result.Unchanged).To(BeNumerically(">=", 4))
+		h.server.Set(netbox.CollectionRacks, 101, "name", "Example revised rack")
+		result, err = observe()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Updates).To(Equal(1))
+		Expect(result.Retained).To(BeZero())
+		for _, rack := range h.list(fleet.KindRack) {
+			Expect(rack.Object["spec"]).NotTo(HaveKeyWithValue("displayName", "Example revised rack"))
+		}
+		h.server.Remove(netbox.CollectionRacks, 100)
+		result, err = observe()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Retained).To(Equal(1))
+		Expect(h.list(fleet.KindRack)).To(HaveLen(2))
+		h.server.Add(netbox.CollectionRacks, map[string]any{"id": 101, "site": map[string]any{"id": 1}, "location": nil})
+		result, err = observe()
+		Expect(err).To(MatchError("two-site source observation incomplete"))
+		Expect(result).To(BeZero())
+		pins.Sites = []int64{1, 1}
+		_, err = observe()
+		Expect(err).To(MatchError("source unavailable or outside pinned scope"))
+		Expect(h.source().ResourceVersion).To(Equal(before.ResourceVersion))
+		Expect(h.recorder.Applies()).To(HaveLen(writes))
+	})
 	It("uses the live reader, compares Observe and Create, preserves sibling ownership and converges", func() {
 		server := startReviewedProjectionEnvironment()
 		h := newHarness().withSourceAndToken(api.SourceModeCreate)
