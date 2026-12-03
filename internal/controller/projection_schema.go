@@ -14,6 +14,13 @@ import (
 
 func (r *NetBoxSourceReconciler) checkPhysicalSchema(ctx context.Context) error {
 	unqualified := errors.New("physical inventory schema is unavailable or unqualified for Fleet")
+	switch r.PhysicalFleetSchemaMode {
+	case fleet.ProjectOpenAPIV3:
+		return r.ProjectSchema.Qualify(ctx, r.PhysicalFleetSchemaSHA256)
+	case "", "CRD":
+	default:
+		return unqualified
+	}
 	schemas := map[string]any{}
 	for _, plural := range []string{"devices", "cables", "powerfeeds"} {
 		crd := &unstructured.Unstructured{}

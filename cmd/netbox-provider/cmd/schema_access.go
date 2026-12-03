@@ -20,6 +20,7 @@ import (
 
 func newSchemaAccessCommand() *cobra.Command {
 	var configPath string
+	var project bool
 	command := &cobra.Command{Use: "check-schema-access", Short: "Check Fleet schema GET access without running the operator", Args: cobra.NoArgs, SilenceUsage: true, RunE: func(command *cobra.Command, args []string) error {
 		data, err := os.ReadFile(configPath)
 		if err != nil {
@@ -33,6 +34,24 @@ func newSchemaAccessCommand() *cobra.Command {
 		if err != nil {
 			return errors.New("cannot load Fleet client configuration")
 		}
+		if project || operator.Fleet.PhysicalFleetSchemaMode == fleet.ProjectOpenAPIV3 {
+			reader, err := fleet.NewProjectSchema(cfg)
+			if err != nil {
+				return err
+			}
+			pin := operator.Fleet.PhysicalFleetSchemaSHA256
+			if pin == "" {
+				pin = fleet.ReviewedProjectSchema
+			}
+			if err := reader.Qualify(command.Context(), pin); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(command.OutOrStdout(), "Device Cable PowerFeed: project OpenAPI qualified")
+			return err
+		}
+		if operator.Fleet.PhysicalFleetSchemaMode != "" && operator.Fleet.PhysicalFleetSchemaMode != "CRD" {
+			return errors.New("unsupported physical Fleet schema mode")
+		}
 		remote, err := dynamic.NewForConfig(cfg)
 		if err != nil {
 			return errors.New("cannot initialize Fleet client")
@@ -44,6 +63,7 @@ func newSchemaAccessCommand() *cobra.Command {
 		})
 	}}
 	command.Flags().StringVar(&configPath, "config", "", "Mounted operator configuration file")
+	command.Flags().BoolVar(&project, "project-openapi-v3", false, "Qualify the reviewed Fleet project OpenAPI schema instead of checking CRD access")
 	return command
 }
 

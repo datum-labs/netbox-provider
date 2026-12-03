@@ -26,6 +26,7 @@ import (
 	netboxv1alpha1 "go.miloapis.com/netbox-provider/api/v1alpha1"
 	"go.miloapis.com/netbox-provider/internal/config"
 	"go.miloapis.com/netbox-provider/internal/controller"
+	"go.miloapis.com/netbox-provider/internal/fleet"
 )
 
 var (
@@ -134,7 +135,22 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 				return fmt.Errorf("creating Fleet client: %w", err)
 			}
 
+			var projectSchema *fleet.ProjectSchema
+			switch serverConfig.Fleet.PhysicalFleetSchemaMode {
+			case fleet.ProjectOpenAPIV3:
+				if serverConfig.Fleet.KubeconfigPath == "" {
+					return fmt.Errorf("explicit Fleet kubeconfig required for project OpenAPI")
+				}
+				projectSchema, err = fleet.NewProjectSchema(fleetCfg)
+				if err != nil {
+					return err
+				}
+			case "", "CRD":
+			default:
+				return fmt.Errorf("unsupported physical Fleet schema mode")
+			}
 			if err = (&controller.NetBoxSourceReconciler{
+				PhysicalFleetSchemaMode: serverConfig.Fleet.PhysicalFleetSchemaMode, ProjectSchema: projectSchema,
 				Client:            mgr.GetClient(),
 				APIReader:         mgr.GetAPIReader(),
 				Fleet:             fleetClient,

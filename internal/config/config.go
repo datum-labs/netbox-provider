@@ -52,6 +52,7 @@ type NetBoxSourceOperator struct {
 
 // FleetConfig configures the Fleet inventory API this controller writes to.
 type FleetConfig struct {
+	PhysicalFleetSchemaMode   string `json:"physicalFleetSchemaMode,omitempty"`
 	PhysicalSourceID          string `json:"physicalSourceID,omitempty"`
 	PhysicalSourceURL         string `json:"physicalSourceURL,omitempty"`
 	PhysicalSiteID            int64  `json:"physicalSiteID,omitempty"`
