@@ -116,6 +116,22 @@ func (read *physicalRead) collect(collection string, rows []json.RawMessage) err
 		if !read.consistentRelations(row) {
 			return errPhysical
 		}
+		if collection == CollectionFrontPorts || collection == CollectionRearPorts {
+			if err := trimBriefDevice(row); err != nil {
+				return err
+			}
+		}
+		if collection == CollectionCables {
+			for _, side := range []string{"a_terminations", "b_terminations"} {
+				if value, present := row[side]; present {
+					ends, err := physicalTerminations(value, referenceID(raw))
+					if err != nil {
+						return err
+					}
+					row[side] = ends
+				}
+			}
+		}
 		projected := map[string]json.RawMessage{}
 		for _, field := range strings.Fields(columns) {
 			for key := range row {
@@ -134,6 +150,72 @@ func (read *physicalRead) collect(collection string, rows []json.RawMessage) err
 		selected = append(selected, out)
 	}
 	read.rows[collection] = selected
+	return nil
+}
+
+func physicalTerminations(raw json.RawMessage, cableID int64) (json.RawMessage, error) {
+	var ends []map[string]json.RawMessage
+	if json.Unmarshal(raw, &ends) != nil || ends == nil || cableID <= 0 {
+		return nil, errPhysical
+	}
+	for _, end := range ends {
+		value, present := end["object"]
+		if !present {
+			continue
+		}
+		var object map[string]json.RawMessage
+		if json.Unmarshal(value, &object) != nil || object == nil {
+			return nil, errPhysical
+		}
+		for _, key := range []string{"url", "description", "_occupied"} {
+			delete(object, key)
+		}
+		if back, ok := object["cable"]; ok {
+			var brief map[string]json.RawMessage
+			if json.Unmarshal(back, &brief) != nil || referenceID(back) != cableID {
+				return nil, errPhysical
+			}
+			for key := range brief {
+				switch key {
+				case "id", "url", "display", "description", "label":
+				default:
+					return nil, errPhysical
+				}
+			}
+			delete(object, "cable")
+		}
+		if string(end["object_type"]) == `"circuits.circuittermination"` {
+			delete(object, "circuit")
+			delete(object, "term_side")
+		}
+		if err := trimBriefDevice(object); err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(object)
+		if err != nil {
+			return nil, errPhysical
+		}
+		end["object"] = encoded
+	}
+	return json.Marshal(ends)
+}
+
+func trimBriefDevice(row map[string]json.RawMessage) error {
+	dev, present := row["device"]
+	if !present {
+		return nil
+	}
+	var device map[string]json.RawMessage
+	if json.Unmarshal(dev, &device) != nil || device == nil {
+		return errPhysical
+	}
+	delete(device, "url")
+	delete(device, "description")
+	encoded, err := json.Marshal(device)
+	if err != nil {
+		return errPhysical
+	}
+	row["device"] = encoded
 	return nil
 }
 

@@ -3,6 +3,7 @@ package netbox
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,24 @@ import (
 	"testing"
 	"time"
 )
+
+func TestPhysicalEndpointBackReference(t *testing.T) {
+	for _, test := range []struct {
+		back  string
+		valid bool
+	}{
+		{`{"id":1,"url":"synthetic","label":""}`, true}, {`{"id":2}`, false}, {`null`, false}, {`{"id":1,"site":{}}`, false},
+	} {
+		raw := json.RawMessage(`[{"object_id":3,"object":{"id":3,"url":"synthetic","cable":` + test.back + `,"device":{"id":4,"description":"synthetic","site":{"id":5}}}}]`)
+		got, err := physicalTerminations(raw, 1)
+		if (err == nil) != test.valid {
+			t.Fatalf("back %s: %v", test.back, err)
+		}
+		if test.valid && string(got) != `[{"object":{"device":{"id":4,"site":{"id":5}},"id":3},"object_id":3}]` {
+			t.Fatalf("unexpected projection: %s", got)
+		}
+	}
+}
 
 func TestPhysicalSchemaFailureReturnsNoSnapshot(t *testing.T) {
 	const body = `{"info":{"version":"4.4.0"},"components":{"schemas":{}}}`

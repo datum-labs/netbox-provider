@@ -109,7 +109,7 @@ var _ = Describe("qualified physical projection", func() {
 				h.server.Remove(netbox.CollectionCables, int(row.ID))
 			}
 		}
-		h.server.Set(netbox.CollectionCables, 5008, "a_terminations", []map[string]any{{"object_type": "dcim.interface", "object_id": 2020}, {"object_type": "dcim.interface", "object_id": 2003}})
+		h.server.Set(netbox.CollectionCables, 5008, "a_terminations", []map[string]any{{"object_type": "dcim.interface", "object_id": 2020, "object": map[string]any{"id": 2020, "description": "synthetic", "cable": map[string]any{"id": 5008, "label": ""}}}, {"object_type": "dcim.interface", "object_id": 2003}})
 		for _, id := range []int{1002, 1003, 1004, 1005} {
 			h.server.Set(netbox.CollectionDevices, id, "status", map[string]any{"value": "active"})
 		}
