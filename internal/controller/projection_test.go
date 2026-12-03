@@ -14,13 +14,14 @@ import (
 	"go.miloapis.com/netbox-provider/internal/fleet"
 	"go.miloapis.com/netbox-provider/internal/netbox"
 	"go.miloapis.com/netbox-provider/internal/plan"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
-func startReviewedProjectionEnvironment() {
+func startReviewedProjectionEnvironment() *envtest.Environment {
 	candidate := filepath.Join("..", "..", "test", "fleet", "review-candidate", "fleet.datumapis.com.yaml")
 	manifest, err := os.ReadFile(candidate)
 	Expect(err).NotTo(HaveOccurred())
@@ -32,6 +33,7 @@ func startReviewedProjectionEnvironment() {
 	DeferCleanup(func() { cfg, k8sClient = previousConfig, previousClient; Expect(server.Stop()).To(Succeed()) })
 	k8sClient, err = client.New(cfg, client.Options{Scheme: testScheme})
 	Expect(err).NotTo(HaveOccurred())
+	return server
 }
 
 func ownsPhysicalField(obj *unstructured.Unstructured, manager string, path ...string) bool {
@@ -91,7 +93,7 @@ func syntheticProfile(h *harness) {
 
 var _ = Describe("qualified physical projection", func() {
 	It("uses the live reader, compares Observe and Create, preserves sibling ownership and converges", func() {
-		startReviewedProjectionEnvironment()
+		server := startReviewedProjectionEnvironment()
 		h := newHarness().withSourceAndToken(api.SourceModeCreate)
 		src := h.source()
 		src.Spec.Scope.SiteIDs = []int64{1}
@@ -169,6 +171,21 @@ var _ = Describe("qualified physical projection", func() {
 		}
 		Expect(taggedDevice).NotTo(BeEmpty())
 		syntheticProfile(h)
+		Expect(h.r.checkPhysicalSchema(ctx)).To(Succeed())
+		h.r.PhysicalFleetSchemaMode = fleet.ProjectOpenAPIV3
+		h.r.PhysicalFleetSchemaSHA256 = fleet.ReviewedProjectSchema
+		identity, err := server.AddUser(envtest.User{Name: "example-importer"}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		restricted, err := client.New(identity.Config(), client.Options{})
+		Expect(err).NotTo(HaveOccurred())
+		for _, plural := range []string{"devices", "cables", "powerfeeds"} {
+			crd := &unstructured.Unstructured{}
+			crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
+			Expect(apierrors.IsForbidden(restricted.Get(ctx, client.ObjectKey{Name: plural + "." + fleet.Group}, crd))).To(BeTrue())
+		}
+		h.r.ProjectSchema, err = fleet.NewProjectSchema(identity.Config())
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() error { return h.r.checkPhysicalSchema(ctx) }, "15s", "250ms").Should(Succeed())
 		src = h.source()
 		src.Spec.Mode = api.SourceModeObserve
 		Expect(k8sClient.Update(ctx, src)).To(Succeed())

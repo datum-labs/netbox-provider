@@ -115,6 +115,8 @@ const (
 // never calls Update, Patch or Delete on a Fleet record.
 type NetBoxSourceReconciler struct {
 	PhysicalSourceID, PhysicalSchemaSHA256, PhysicalFleetSchemaSHA256 string
+	PhysicalFleetSchemaMode                                           string
+	ProjectSchema                                                     *fleet.ProjectSchema
 	PhysicalSourceURL, PhysicalTargetNamespace                        string
 	PhysicalSiteID                                                    int64
 	Client                                                            client.Client
