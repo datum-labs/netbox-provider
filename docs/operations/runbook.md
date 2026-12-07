@@ -192,6 +192,11 @@ source ID holds that source rather than falling back to ordinary Create.
    The `updates` count includes ordinary changes to qualified Devices, Cables
    and PowerFeeds, such as Cables moving onto a breakout lane of their port.
    Earlier releases held these as `PhysicalProjectionUnqualified`.
+   A Device an earlier release left interim records the planned digest over
+   its interim components, so shared mode cannot prove it: it stays held as
+   `PhysicalProjectionUnqualified` and needs review. Ordinary Create does not
+   release it either while it or its Cables carry physical fields this
+   controller applied, because ordinary Create holds those records too.
 2. Verify there is exactly one writer deployment for this inventory and all
    revisions use the same leader-election namespace and Lease. Retain its
    existing source, `Create` mode, `Operator` writer, service account, mounted

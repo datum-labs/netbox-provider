@@ -251,6 +251,7 @@ func Build(in Input) *Plan {
 	b.propagate()
 	b.interims()
 	b.propagate()
+	b.unwaited()
 	b.retained()
 	return b.plan
 }
@@ -1075,6 +1076,43 @@ func (b *builder) interims() {
 		annotations[AnnotationAppliedDigest] = AppliedDigest(interim)
 		interim.SetAnnotations(annotations)
 		c.Interim, c.Holders = interim, sortedKeys(holders)
+	}
+}
+
+// unwaited holds, under the physical profile, each staged Device that waits
+// for a Cable propagate has since blocked, such as one whose other Device is
+// held. Its interim would be applied on every pass while the Cable never
+// moves. Holding a Device blocks its Cables, which can leave another staged
+// Device waiting, so this repeats until nothing changes; each round clears
+// at least one interim, so it ends. Without the profile the plan is kept.
+func (b *builder) unwaited() {
+	if b.in.Snapshot.Physical == nil {
+		return
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, c := range b.plan.Candidates {
+			if c.Kind != fleet.KindDevice || c.Interim == nil {
+				continue
+			}
+			var blocked []string
+			for _, key := range c.Holders {
+				if h := b.byKey[key]; h == nil || h.Action != ActionUpdate {
+					blocked = append(blocked, key)
+				}
+			}
+			if len(blocked) == 0 && c.Action == ActionUpdate {
+				continue
+			}
+			c.Interim, c.Holders, changed = nil, nil, true
+			if c.Action == ActionUpdate {
+				c.Action, c.Reason = ActionUnresolved, physicalReason
+				c.Message = "waits for " + strings.Join(blocked, ", ") + ", which this plan does not write; the physical profile does not apply the Device in one step"
+			}
+		}
+		if changed {
+			b.propagate()
+		}
 	}
 }
 
