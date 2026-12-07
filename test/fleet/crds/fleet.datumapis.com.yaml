@@ -19,12 +19,15 @@ spec:
     subresources:
       status: {}
     additionalPrinterColumns:
+    - name: Scope
+      type: string
+      jsonPath: .spec.placement.scope
     - name: Facility
       type: string
-      jsonPath: .spec.placement.facility
+      jsonPath: .spec.placement.facilityRef.name
     - name: Rack
       type: string
-      jsonPath: .spec.placement.rack
+      jsonPath: .spec.placement.rackRef.name
     - name: Position
       type: integer
       jsonPath: .spec.placement.position
@@ -49,17 +52,12 @@ spec:
           spec:
             type: object
             required:
+            - lifecycle
             - expectedIdentity
             - placement
             x-kubernetes-validations:
-            - rule: has(self.lifecycle) == has(oldSelf.lifecycle)
-              message: legacy claims cannot be reinterpreted as installations
-            - rule: '!has(self.lifecycle) || self.placement == oldSelf.placement'
+            - rule: self.placement == oldSelf.placement
               message: installation placement is immutable; migration requires an explicit handover
-            - rule: '!has(self.lifecycle) || !has(self.ports) || self.ports.all(p, !has(p.expectedPeer))'
-              message: Cable is the only expected topology authority for installations
-            - rule: has(self.lifecycle) == has(self.placement.scope)
-              message: typed placement requires an installation lifecycle; legacy slots keep their text placement
             properties:
               expectedIdentity:
                 type: object
@@ -79,15 +77,9 @@ spec:
                     maxLength: 253
               placement:
                 type: object
+                required:
+                - scope
                 properties:
-                  facility:
-                    type: string
-                    minLength: 1
-                    maxLength: 253
-                  rack:
-                    type: string
-                    minLength: 1
-                    maxLength: 253
                   position:
                     type: integer
                     format: int32
@@ -125,52 +117,13 @@ spec:
                     minLength: 1
                     maxLength: 253
                 x-kubernetes-validations:
-                - rule: 'has(self.scope) ? (!has(self.facility) && !has(self.rack)) : (has(self.facility) && has(self.rack)
-                    && has(self.position) && has(self.face) && !has(self.facilityRef) && !has(self.rackRef) && !has(self.mount))'
-                  message: choose legacy text placement or typed placement, never both
-                - rule: '!has(self.scope) || (self.scope == ''Facility'' ? (has(self.facilityRef) && !has(self.rackRef))
-                    : (has(self.rackRef) && !has(self.facilityRef)))'
+                - rule: 'self.scope == ''Facility'' ? (has(self.facilityRef) && !has(self.rackRef)) : (has(self.rackRef)
+                    && !has(self.facilityRef))'
                   message: typed placement requires exactly the reference appropriate to its scope
-                - rule: '!has(self.scope) || (self.scope == ''RackUnits'' ? (has(self.position) && has(self.height)
-                    && has(self.face) && !has(self.mount)) : (!has(self.position) && !has(self.height) && !has(self.face)
-                    && (self.scope == ''NonRackUnitMount'' ? has(self.mount) : !has(self.mount))))'
+                - rule: 'self.scope == ''RackUnits'' ? (has(self.position) && has(self.height) && has(self.face) && !has(self.mount))
+                    : (!has(self.position) && !has(self.height) && !has(self.face) && (self.scope == ''NonRackUnitMount''
+                    ? has(self.mount) : !has(self.mount)))'
                   message: partial placement cannot assert rack units; non-unit mounts require a mount identifier
-              ports:
-                type: array
-                maxItems: 128
-                x-kubernetes-list-type: map
-                x-kubernetes-list-map-keys:
-                - name
-                items:
-                  type: object
-                  required:
-                  - name
-                  properties:
-                    name:
-                      type: string
-                      minLength: 1
-                      maxLength: 63
-                    type:
-                      type: string
-                      maxLength: 253
-                    speedMbps:
-                      type: integer
-                      format: int64
-                      minimum: 1
-                    expectedPeer:
-                      type: object
-                      required:
-                      - device
-                      - port
-                      properties:
-                        device:
-                          type: string
-                          minLength: 1
-                          maxLength: 253
-                        port:
-                          type: string
-                          minLength: 1
-                          maxLength: 253
               lifecycle:
                 type: string
                 enum:
@@ -230,6 +183,14 @@ spec:
       type: boolean
       priority: 1
       jsonPath: .spec.identity.unidentified
+    - name: Discovered
+      type: string
+      priority: 1
+      jsonPath: .status.conditions[?(@.type=="Discovered")].status
+    - name: Identity
+      type: string
+      priority: 1
+      jsonPath: .status.conditions[?(@.type=="IdentityMatched")].reason
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
@@ -268,8 +229,6 @@ spec:
                 has(b.macAddress) && b.macAddress == a.macAddress).size() == 1 && (!has(self.unmappedMACAddresses)
                 || !(a.macAddress in self.unmappedMACAddresses))))'
               message: a MAC address may be recorded only once
-            - rule: '!has(self.topologyAuthority) || !has(self.interfaces) || self.interfaces.all(p, !has(p.peer))'
-              message: Cable topology excludes inline peers
             - rule: '!has(self.components) || has(self.topologyAuthority)'
               message: typed components require Cable topology
             - rule: '!has(self.internalMappings) || (has(self.components) && self.internalMappings.all(m, (m.from.componentID
@@ -450,20 +409,6 @@ spec:
                       type: string
                       maxLength: 17
                       pattern: ^([0-9a-f]{2}:){5}[0-9a-f]{2}$
-                    peer:
-                      type: object
-                      required:
-                      - device
-                      - port
-                      properties:
-                        device:
-                          type: string
-                          minLength: 1
-                          maxLength: 253
-                        port:
-                          type: string
-                          minLength: 1
-                          maxLength: 253
               unmappedMACAddresses:
                 type: array
                 maxItems: 32
@@ -501,6 +446,11 @@ spec:
                 items:
                   type: object
                   properties:
+                    label:
+                      type: string
+                      description: Printed patch-port label; not the component name or identity.
+                      maxLength: 100
+                      pattern: '^[^\p{Cc}]*[^\p{Cc}\p{Z}][^\p{Cc}]*$'
                     id:
                       type: string
                       minLength: 1
@@ -538,6 +488,28 @@ spec:
                       type: string
                       minLength: 1
                       maxLength: 253
+                    maximumDrawW:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      maximum: 2147483647
+                    allocatedDrawW:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      maximum: 2147483647
+                    feedLeg:
+                      type: string
+                      enum: [A, B, C]
+                  x-kubernetes-validations:
+                  - rule: "!has(self.label) || self.type in ['FrontPort', 'RearPort']"
+                    message: only installed front and rear ports can carry a printed label
+                  - rule: "self.type == 'PowerInlet' || (!has(self.maximumDrawW) && !has(self.allocatedDrawW))"
+                    message: only installed power inlets declare draw
+                  - rule: "self.type == 'PowerOutlet' || !has(self.feedLeg)"
+                    message: only installed power outlets declare a leg
+                  - rule: '!has(self.maximumDrawW) || !has(self.allocatedDrawW) || self.allocatedDrawW <= self.maximumDrawW'
+                    message: allocated draw exceeds maximum draw
                   required:
                   - id
                   - name
@@ -625,6 +597,127 @@ spec:
                     - Half
           status:
             type: object
+            description: Written only by read-only BMC discovery through the status subresource. Observations are evidence; spec stays authoritative.
+            properties:
+              observedGeneration:
+                type: integer
+                format: int64
+                minimum: 0
+              discovery:
+                type: object
+                properties:
+                  lastAttemptAt: {type: string, format: date-time}
+                  lastAttemptEndpoint: {type: string, maxLength: 2048}
+                  tls:
+                    type: object
+                    required: [observedAt, endpoint, publicKeySHA256]
+                    properties:
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      publicKeySHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                      notAfter: {type: string, format: date-time}
+                      selfSigned: {type: boolean}
+                  serviceRoot:
+                    type: object
+                    required: [observedAt, endpoint]
+                    properties:
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      redfishVersion: {type: string, maxLength: 63}
+                      uuid: {type: string, maxLength: 36}
+                      vendor: {type: string, maxLength: 253}
+                      product: {type: string, maxLength: 253}
+                  inventory:
+                    type: object
+                    required: [observedAt, endpoint]
+                    properties:
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      managers:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          required: [id]
+                          properties:
+                            id: {type: string, minLength: 1, maxLength: 253}
+                            model: {type: string, maxLength: 253}
+                            firmwareVersion: {type: string, maxLength: 253}
+                            networkInterfaces:
+                              type: array
+                              maxItems: 32
+                              items:
+                                type: object
+                                required: [id]
+                                properties:
+                                  id: {type: string, minLength: 1, maxLength: 253}
+                                  macAddress: {type: string, maxLength: 17, pattern: '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'}
+                                  linkStatus: {type: string, maxLength: 63}
+                                  speedMbps: {type: integer, minimum: 0, maximum: 100000000}
+                      systems:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          required: [id]
+                          properties:
+                            id: {type: string, minLength: 1, maxLength: 253}
+                            uuid: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                            manufacturer: {type: string, maxLength: 253}
+                            model: {type: string, maxLength: 253}
+                            serialNumber: {type: string, maxLength: 253}
+                            sku: {type: string, maxLength: 253}
+                            powerState: {type: string, maxLength: 63}
+                            resetTypes:
+                              type: array
+                              maxItems: 16
+                              items: {type: string, minLength: 1, maxLength: 63}
+                            resetTypesObserved: {type: boolean}
+                            networkInterfaces:
+                              type: array
+                              maxItems: 32
+                              items:
+                                type: object
+                                required: [id]
+                                properties:
+                                  id: {type: string, minLength: 1, maxLength: 253}
+                                  macAddress: {type: string, maxLength: 17, pattern: '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'}
+                                  linkStatus: {type: string, maxLength: 63}
+                                  speedMbps: {type: integer, minimum: 0, maximum: 100000000}
+                            storage:
+                              type: object
+                              properties:
+                                drives:
+                                  type: array
+                                  maxItems: 32
+                                  items:
+                                    type: object
+                                    required: [id]
+                                    properties:
+                                      id: {type: string, minLength: 1, maxLength: 253}
+                                      serialNumber: {type: string, maxLength: 253}
+                                      model: {type: string, maxLength: 253}
+                                      firmware: {type: string, maxLength: 63}
+                                      protocol: {type: string, maxLength: 31}
+                                      mediaType: {type: string, maxLength: 31}
+                                      capacityBytes: {type: integer, minimum: 0}
+                                      encryptionStatus: {type: string, maxLength: 63}
+                                      inVolume: {type: boolean}
+              conditions:
+                type: array
+                maxItems: 8
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys: [type]
+                items:
+                  type: object
+                  required: [type, status, lastTransitionTime, reason, message]
+                  properties:
+                    type: {type: string, minLength: 1, maxLength: 316, pattern: '^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$'}
+                    status: {type: string, enum: ['True', 'False', 'Unknown']}
+                    observedGeneration: {type: integer, format: int64, minimum: 0}
+                    lastTransitionTime: {type: string, format: date-time}
+                    reason: {type: string, minLength: 1, maxLength: 1024, pattern: '^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$'}
+                    message: {type: string, maxLength: 32768}
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -865,6 +958,24 @@ spec:
                 - Power
                 - Console
                 - Unknown
+              length:
+                type: object
+                description: Reported cable length in its original unit; absence means unknown.
+                x-kubernetes-map-type: atomic
+                required: [value, unit]
+                properties:
+                  value:
+                    type: string
+                    description: Exact positive decimal without leading or insignificant trailing zeros.
+                    maxLength: 19
+                    pattern: '^([1-9][0-9]{0,11}|(0|[1-9][0-9]{0,11})\.[0-9]{0,5}[1-9])$'
+                  unit:
+                    type: string
+                    enum: [mm, cm, m, km, in, ft, yd, mi]
+              color:
+                type: string
+                description: Jacket color as lowercase hexadecimal RGB without a prefix.
+                pattern: '^[0-9a-f]{6}$'
               lanes:
                 type: array
                 maxItems: 64
@@ -896,6 +1007,11 @@ spec:
                           type: integer
                           minimum: 1
                           maximum: 256
+                        breakoutLane:
+                          type: integer
+                          description: Which strand of a breakout cable lands on this position. It describes the cable, not the port's configuration. Absent means the cable occupies the whole position.
+                          minimum: 1
+                          maximum: 8
                       required:
                       - componentID
                       - position
@@ -908,9 +1024,11 @@ spec:
                   - a
                   - b
                   x-kubernetes-validations:
-                  - rule: '!(self.a.componentID == self.b.componentID && self.a.position == self.b.position && ((has(self.a.deviceRef)
-                      && has(self.b.deviceRef) && self.a.deviceRef.name == self.b.deviceRef.name) || (has(self.a.powerFeedRef)
-                      && has(self.b.powerFeedRef) && self.a.powerFeedRef.name == self.b.powerFeedRef.name)))'
+                  - rule: '!(self.a.componentID == self.b.componentID && self.a.position == self.b.position &&
+                      (!has(self.a.breakoutLane) || !has(self.b.breakoutLane) || self.a.breakoutLane ==
+                      self.b.breakoutLane) && ((has(self.a.deviceRef) && has(self.b.deviceRef) &&
+                      self.a.deviceRef.name == self.b.deviceRef.name) || (has(self.a.powerFeedRef) &&
+                      has(self.b.powerFeedRef) && self.a.powerFeedRef.name == self.b.powerFeedRef.name)))'
                     message: a cable lane must have different endpoints
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys:
@@ -921,23 +1039,79 @@ spec:
             - medium
             - lanes
             x-kubernetes-validations:
-            - rule: self.lanes.all(l, self.lanes.filter(m, (m.a.componentID == l.a.componentID && m.a.position ==
-                l.a.position && ((has(m.a.deviceRef) && has(l.a.deviceRef) && m.a.deviceRef.name == l.a.deviceRef.name)
-                || (has(m.a.powerFeedRef) && has(l.a.powerFeedRef) && m.a.powerFeedRef.name == l.a.powerFeedRef.name)))
-                || (m.b.componentID == l.a.componentID && m.b.position == l.a.position && ((has(m.b.deviceRef) &&
-                has(l.a.deviceRef) && m.b.deviceRef.name == l.a.deviceRef.name) || (has(m.b.powerFeedRef) && has(l.a.powerFeedRef)
-                && m.b.powerFeedRef.name == l.a.powerFeedRef.name)))).size() == 1 && self.lanes.filter(m, (m.a.componentID
-                == l.b.componentID && m.a.position == l.b.position && ((has(m.a.deviceRef) && has(l.b.deviceRef)
-                && m.a.deviceRef.name == l.b.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.b.powerFeedRef)
-                && m.a.powerFeedRef.name == l.b.powerFeedRef.name))) || (m.b.componentID == l.b.componentID && m.b.position
-                == l.b.position && ((has(m.b.deviceRef) && has(l.b.deviceRef) && m.b.deviceRef.name == l.b.deviceRef.name)
-                || (has(m.b.powerFeedRef) && has(l.b.powerFeedRef) && m.b.powerFeedRef.name == l.b.powerFeedRef.name)))).size()
-                == 1)
-              message: each termination position can occur only once in a cable
+            - rule: 'self.lanes.all(l, self.lanes.filter(m, (m.a.componentID == l.a.componentID && m.a.position ==
+                l.a.position && (!has(m.a.breakoutLane) || !has(l.a.breakoutLane) || m.a.breakoutLane ==
+                l.a.breakoutLane) && ((has(m.a.deviceRef) && has(l.a.deviceRef) && m.a.deviceRef.name ==
+                l.a.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.a.powerFeedRef) && m.a.powerFeedRef.name ==
+                l.a.powerFeedRef.name))) || (m.b.componentID == l.a.componentID && m.b.position == l.a.position &&
+                (!has(m.b.breakoutLane) || !has(l.a.breakoutLane) || m.b.breakoutLane == l.a.breakoutLane) &&
+                ((has(m.b.deviceRef) && has(l.a.deviceRef) && m.b.deviceRef.name == l.a.deviceRef.name) ||
+                (has(m.b.powerFeedRef) && has(l.a.powerFeedRef) && m.b.powerFeedRef.name ==
+                l.a.powerFeedRef.name)))).size() == 1 && self.lanes.filter(m, (m.a.componentID == l.b.componentID &&
+                m.a.position == l.b.position && (!has(m.a.breakoutLane) || !has(l.b.breakoutLane) || m.a.breakoutLane
+                == l.b.breakoutLane) && ((has(m.a.deviceRef) && has(l.b.deviceRef) && m.a.deviceRef.name ==
+                l.b.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.b.powerFeedRef) && m.a.powerFeedRef.name ==
+                l.b.powerFeedRef.name))) || (m.b.componentID == l.b.componentID && m.b.position == l.b.position &&
+                (!has(m.b.breakoutLane) || !has(l.b.breakoutLane) || m.b.breakoutLane == l.b.breakoutLane) &&
+                ((has(m.b.deviceRef) && has(l.b.deviceRef) && m.b.deviceRef.name == l.b.deviceRef.name) ||
+                (has(m.b.powerFeedRef) && has(l.b.powerFeedRef) && m.b.powerFeedRef.name ==
+                l.b.powerFeedRef.name)))).size() == 1)'
+              message: each termination position, or breakout lane of one, can occur only once in a cable
           status:
             type: object
         required:
         - spec
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: powerpanels.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: PowerPanel
+    listKind: PowerPanelList
+    plural: powerpanels
+    singular: powerpanel
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              displayName:
+                type: string
+                minLength: 1
+                maxLength: 253
+              facilityRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
+                required:
+                - name
+            required: [displayName, facilityRef]
+          status:
+            type: object
+        required: [spec]
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -985,6 +1159,25 @@ spec:
                     pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
                 required:
                 - name
+              panelRef:
+                type: object
+                required: [name, uid]
+                properties:
+                  name:
+                    type: string
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+              designation:
+                type: string
+                enum: [Primary, Redundant]
+              maxUtilizationPercent:
+                type: integer
+                minimum: 0
+                maximum: 100
               rackRef: *id001
               supply:
                 type: object

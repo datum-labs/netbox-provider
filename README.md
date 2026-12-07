@@ -50,7 +50,9 @@ or uncertain read or write is reported as `Unknown`, never `Ready`.
 
 It imports racks, power feeds, the hardware catalog (manufacturers and device
 types) for the devices it imports, device claims, devices with their
-components and catalog references, and cables. Facilities stay
+components and catalog references, and cables. Components are physical ports
+and parts only: a switch's breakout lanes are not recorded, and a cable on a
+lane names its port and lane number. Facilities stay
 operator-owned. Circuits and Sites are not imported.
 
 Read the [design](docs/architecture/design.md) for the full rules, the
