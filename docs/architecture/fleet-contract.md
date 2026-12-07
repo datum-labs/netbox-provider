@@ -19,6 +19,7 @@ The schema is Fleet's target inventory schema from
 | [datum-cloud/fleet#101](https://github.com/datum-cloud/fleet/pull/101) | Merged | The importer role below. |
 | [datum-cloud/fleet#134](https://github.com/datum-cloud/fleet/pull/134) | Merged | Adds `patch` to the importer role on every inventory kind, for server-side apply. |
 | [datum-cloud/fleet#110](https://github.com/datum-cloud/fleet/pull/110) | Merged | `identity.unidentified` and `identity.unidentifiedReason`: a Device with no recorded hardware identity. A Fleet deployment without it rejects such Devices, so they are quarantined and their cables blocked. |
+| [datum-cloud/fleet#373](https://github.com/datum-cloud/fleet/pull/373) | Merged into `feat/manual-inventory-records` | A Cable end's `breakoutLane`. A Fleet deployment without it prunes the field: a cable on a breakout lane then lands as a whole-port end, a NetBox cable joining two lanes of one port is rejected as one termination used twice, and those Cables are re-applied on every reconcile. |
 
 A Fleet deployment older than #105 requires authorship metadata that this
 controller does not send, so its creates are rejected. That is a definite
@@ -30,7 +31,9 @@ written.
 Racks, PowerFeeds, Manufacturers and DeviceTypes (Fleet's hardware catalog,
 datum-cloud/fleet#107), DeviceClaims, Devices with their components, internal
 mappings and `deviceTypeRef`, and Cables, with only the physical facts in the
-[design](design.md#mapping-netbox-to-fleet). A Device carries the MACs NetBox
+[design](design.md#mapping-netbox-to-fleet). Components are physical ports
+and parts only: a breakout lane is not one, and a cable on it names its port
+and `breakoutLane` (see [Breakout lanes](design.md#breakout-lanes)). A Device carries the MACs NetBox
 records on its physical interfaces in `spec.interfaces[].macAddress`, as
 expected facts for discovery to compare. A Device in a role the mapping
 lists also gets `spec.bmc.endpoint` from NetBox's out-of-band IP. That copy

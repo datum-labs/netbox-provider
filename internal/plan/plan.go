@@ -180,8 +180,12 @@ type builder struct {
 	ips          map[int64]netbox.IPAddress
 	components   map[string]owned
 	logical      map[string]bool
-	premises     map[netboxv1alpha1.PremisesSourceType]map[int64]string
-	sourceAt     string
+	// lanes are the breakout lane interfaces, by source key, and brokenOut
+	// the ports with a cable on one of their lanes; see breakout.go.
+	lanes     map[string]breakout
+	brokenOut map[string]bool
+	premises  map[netboxv1alpha1.PremisesSourceType]map[int64]string
+	sourceAt  string
 }
 
 // Build computes the plan. It never mutates its input.

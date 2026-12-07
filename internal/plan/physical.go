@@ -125,6 +125,8 @@ func (b *builder) collectComponents() {
 	b.parts = map[int64]*deviceParts{}
 	b.components = map[string]owned{}
 	b.logical = map[string]bool{}
+	b.lanes = b.breakoutLanes()
+	b.brokenOut = b.brokenOutPorts()
 	part := func(device int64) *deviceParts {
 		if b.parts[device] == nil {
 			b.parts[device] = &deviceParts{}
@@ -139,6 +141,11 @@ func (b *builder) collectComponents() {
 			key := collection + "/" + strconv.FormatInt(record.ID, 10)
 			if collection == netbox.CollectionInterfaces && logicalInterfaceTypes[netbox.ChoiceValue(record.Type)] {
 				b.logical[key] = true
+				continue
+			}
+			// A breakout lane is not hardware: its cables are recorded on
+			// its port.
+			if _, lane := b.lanes[key]; lane {
 				continue
 			}
 			p := part(record.Device.ID)
@@ -606,6 +613,10 @@ type endpoint struct {
 }
 
 // cableEnd resolves a termination to a planned Device component or PowerFeed.
+// A termination on a breakout lane resolves to its port, with the lane as the
+// end's breakoutLane. A termination on a port that carries a cable on one of
+// its lanes is lane 1 of that breakout; on any other port it occupies the
+// whole port and names no lane.
 func (b *builder) cableEnd(t netbox.Termination) (endpoint, string, string) {
 	if t.ObjectType == "dcim.powerfeed" {
 		feed, ok := b.feedByID[t.ObjectID]
@@ -627,6 +638,13 @@ func (b *builder) cableEnd(t netbox.Termination) (endpoint, string, string) {
 	if b.logical[key] {
 		return endpoint{}, ReasonEndpointUnsupported, key + " is a logical interface, not a physical component"
 	}
+	var lane *int32
+	if l, ok := b.lanes[key]; ok {
+		key, lane = l.port, &l.lane
+	} else if b.brokenOut[key] {
+		first := int32(1)
+		lane = &first
+	}
 	c, ok := b.components[key]
 	if !ok {
 		return endpoint{}, ReasonEndpointUnavailable, key + " is not in the scoped snapshot"
@@ -639,7 +657,7 @@ func (b *builder) cableEnd(t netbox.Termination) (endpoint, string, string) {
 		return endpoint{}, ReasonMultiPosition, key + " has several positions; lanes are never inferred"
 	}
 	return endpoint{
-		end: fleet.CableEndpoint{DeviceRef: &fleet.LocalReference{Name: device.Name}, ComponentID: c.component.ID, Position: 1},
+		end: fleet.CableEndpoint{DeviceRef: &fleet.LocalReference{Name: device.Name}, ComponentID: c.component.ID, Position: 1, BreakoutLane: lane},
 		typ: c.component.Type,
 		dep: device.Key(),
 	}, "", ""

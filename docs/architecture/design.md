@@ -181,10 +181,10 @@ a terminal error.
 | site, location | existing `Facility` | Only through `facilities[]`. The controller never creates Facilities: premises identity is operator-owned and a site name is not proof of premises. A missing or deleting Facility leaves dependents `Unresolved`. |
 | rack | `Rack` | `facilityRef` from the rack's mapped location, else its mapped site. `heightUnits` only when integral and 1 to 100. |
 | device | `DeviceClaim` + `Device` | Only devices listed as `Physical`. The claim is `lifecycle: Installation` with `Facility`, `RackMembership` or `RackUnits` placement; only `RackUnits` writes position, height and face. The device binds to the claim, carries `topologyAuthority: Cable`, the model shape, the asset tag as `assetTag`, and its components. |
-| component | `Device.spec.components[]`, `internalMappings[]` | Interfaces, power ports and outlets, console and console server ports, front and rear ports, modules, inventory items and device bays, with the ID of the component template it was made from, or `<collection>-<NetBox ID>` when there is none (see [Component IDs](#component-ids)), and the NetBox port type as `connector`. Virtual, LAG and bridge interfaces are networking, not components. A rear port needs a position count. Each front port position maps to its rear port position (NetBox 4.5 and later list one mapping per position; older NetBox records one), and outlets map to the inlet that feeds them. If any component or path cannot be recorded exactly, or there are more than 256, the Device is `Unresolved/ComponentsInvalid`: a Device's components are written in one apply, so a partial list is never recorded. |
-| interface MAC | `Device.spec.interfaces[].macAddress` | The MAC NetBox expects on each physical interface (not virtual, LAG or bridge), as `{name, macAddress}` with the interface's component name. Read from the interface's `primary_mac_address` (NetBox 4.2 and later), else its legacy `mac_address`; no other request is made. Written in Fleet's form, a lowercase colon-separated EUI-48. A MAC is expected evidence for discovery to compare, never identity, so one that cannot be written exactly is left empty, the Device is still written, and its plan message names the interfaces: a value that is not an EUI-48 unicast address (including all zeros and multicast), an interface name over Fleet's 63 characters or shared with another interface, and a MAC NetBox records on more than one interface anywhere in the snapshot, which is left empty on every one. Fleet rejects a MAC recorded twice on a Device, and discovery could not tell which port a shared MAC names. A device with more than Fleet's 32 interfaces with a MAC writes none. No MAC is invented, derived or written when NetBox records none. A MAC another writer recorded in `unmappedMACAddresses`, or on another interface name, makes Fleet reject the apply, which is quarantined with Fleet's message. |
+| component | `Device.spec.components[]`, `internalMappings[]` | Interfaces, power ports and outlets, console and console server ports, front and rear ports, modules, inventory items and device bays, with the ID of the component template it was made from, or `<collection>-<NetBox ID>` when there is none (see [Component IDs](#component-ids)), and the NetBox port type as `connector`. Virtual, LAG and bridge interfaces are networking, not components, and so is a breakout lane (see [Breakout lanes](#breakout-lanes)). A rear port needs a position count. Each front port position maps to its rear port position (NetBox 4.5 and later list one mapping per position; older NetBox records one), and outlets map to the inlet that feeds them. If any component or path cannot be recorded exactly, or there are more than 256, the Device is `Unresolved/ComponentsInvalid`: a Device's components are written in one apply, so a partial list is never recorded. |
+| interface MAC | `Device.spec.interfaces[].macAddress` | The MAC NetBox expects on each physical interface (not virtual, LAG, bridge or a breakout lane), as `{name, macAddress}` with the interface's component name. Read from the interface's `primary_mac_address` (NetBox 4.2 and later), else its legacy `mac_address`; no other request is made. Written in Fleet's form, a lowercase colon-separated EUI-48. A MAC is expected evidence for discovery to compare, never identity, so one that cannot be written exactly is left empty, the Device is still written, and its plan message names the interfaces: a value that is not an EUI-48 unicast address (including all zeros and multicast), an interface name over Fleet's 63 characters or shared with another interface, and a MAC NetBox records on more than one interface anywhere in the snapshot, which is left empty on every one. Fleet rejects a MAC recorded twice on a Device, and discovery could not tell which port a shared MAC names. A device with more than Fleet's 32 interfaces with a MAC writes none. No MAC is invented, derived or written when NetBox records none. A MAC another writer recorded in `unmappedMACAddresses`, or on another interface name, makes Fleet reject the apply, which is quarantined with Fleet's message. |
 | power feed | `PowerFeed` | `facilityRef` from its power panel's mapped location or site; `rackRef` when NetBox names a rack; supply type, voltage, current and phase; one `output` power outlet termination. A planned feed is excluded. The panel is not written: it has no Fleet kind, and an external reference would be a source field. |
-| cable | `Cable` | One lane between two planned endpoints: a component of a created Device or a feed output. An endpoint on a device without a created Device, outside the scope, logical, or a circuit leaves the cable `Unresolved`. Power cables must join an outlet and an inlet and console cables two console components; their medium follows. Data cables take the reviewed medium of their NetBox type. Planned cables are excluded; cables with several terminations per side and multi-position endpoints are not imported, because lanes are never inferred. |
+| cable | `Cable` | One lane between two planned endpoints: a component of a created Device or a feed output. An end on a breakout lane names the lane's port with `breakoutLane` set; see [Breakout lanes](#breakout-lanes). An endpoint on a device without a created Device, outside the scope, logical, or a circuit leaves the cable `Unresolved`. Power cables must join an outlet and an inlet and console cables two console components; their medium follows. Data cables take the reviewed medium of their NetBox type. Planned cables are excluded; cables with several terminations per side and multi-position endpoints are not imported, because cable lanes are never inferred. |
 | out-of-band IP | `Device.spec.bmc.endpoint` | **Interim.** Fleet's design assigns out-of-band BMC addresses to Networking/IPAM; datum-cloud/fleet#132 tracks replacing this copied endpoint with a reference to an IPAM-issued address, and datum-cloud/fleet#130 tracks discovering hardware details from the BMC. Only for roles listed in `bmc.roleSlugs` and Devices with a chassis serial, never on an unidentified Device. The address comes from the `ipam/ip-addresses` record, read for its VRF: an address in a VRF the mapping does not list in `bmc.vrfIDs` is never treated as global. Written as `https://<IPv4>:443`, the literal form Fleet's Redfish executor accepts, with NetBox's prefix length dropped. IPv6, `0.0.0.0/8`, `240.0.0.0/4` (including `255.255.255.255`), loopback, link-local and multicast addresses write no BMC, and the Device is still created with the reason in its plan message. A Device whose endpoint matches another Device's, planned or existing from any writer, is `Quarantined/BMCEndpointCollision`, naming both. Endpoints are compared by host and port, with the scheme's default port filled in, IP literals canonicalized (including IPv4-mapped IPv6) and the path ignored. A hostname endpoint on another writer's Device is compared only with the same hostname, never resolved: the planner is a pure function, DNS answers vary between resolvers and over time, and a lookup would make the plan neither reproducible nor authoritative. Quarantining every Device whenever any other writer recorded a hostname would block the namespace's BMC imports on records unrelated to them. This controller itself writes only IP literals. A switch's or PDU's management address is not a BMC, so roles are listed explicitly. |
 | device type | `identity.model`, `manufacturer`, `modelShape` | A device without a model is `Unresolved`; Fleet requires one. |
 | serial | depends on `serialMeaning` | `Chassis` with a value: `identity.serial` and `expectedIdentity.serial`. `Unknown`, or `Chassis` with an empty serial: no serial is written, and the Device carries Fleet's `identity.unidentified: true` with a fixed reason. `ProviderHostID`: the DeviceClaim is created and the Device is `Unresolved/IdentityUnavailable`. Identity is never invented. |
@@ -348,6 +348,81 @@ controller never removes the other writer's field.
 
 The envtest `keeps another writer's field on the old component entry, and is
 quarantined until that writer lets go` covers this.
+
+### Breakout lanes
+
+Fleet records physical ports only: the cages a device type lists, plus the
+management port. A breakout lane is a logical interface the device's
+configuration exposes on one of those ports, so it is not a component. A cable
+on a lane is recorded on the port, with the lane number as the Cable end's
+`breakoutLane`.
+
+NetBox has no breakout concept. An interface's `parent` is meant for
+subinterfaces, is optional, and carries no lane number. Its `type` is a speed
+and media choice that a cage's own ports share with lanes. A lane is not a
+module and sits in no bay. The one NetBox signal is the device type, which
+lists the port and not the lane. So a lane is recognized by a naming rule per
+manufacturer, confirmed against the device type's interface templates. The
+rules are kept in one table, keyed by NetBox manufacturer slug:
+
+| Manufacturer slug | Rule |
+| --- | --- |
+| `arista` | `Ethernet<N>/<L>`, for L from 2 to 8, is lane L of the port `Ethernet<N>/1` |
+
+No rule applies to any other manufacturer: every interface of their devices is
+imported as before. For a listed manufacturer, an interface is a lane only when
+all of these hold:
+
+- its name matches the rule;
+- the device type has an interface template with the port's name and none with
+  the interface's own name;
+- the device has exactly one interface with the port's name and one with the
+  lane's name;
+- neither is a virtual, LAG or bridge interface, nor installed by a module.
+
+Any other interface, such as an extra physical port the device type does not
+list, keeps being imported, with its instance ID.
+
+A lane is left out of the Device's `components` and `interfaces`, so its MAC
+is not expected either. A cable end on a lane names the port's component, with
+its final ID, and `breakoutLane: L`. A cable end on the port's own interface is
+lane 1 when another installed cable ends on one of the port's lanes, and
+occupies the whole port, with no `breakoutLane`, otherwise. A lane interface
+with no cable does not make the port broken out: the lane number describes the
+cable, not the port's configuration. A planned cable is not installed and does
+not count.
+
+```yaml
+lanes:
+  - id: lane-1
+    a:
+      deviceRef: {name: netbox-...}
+      componentID: interface-templates-12
+      position: 1
+      breakoutLane: 2
+    b: {deviceRef: {name: netbox-...}, componentID: interfaces-34, position: 1}
+```
+
+Fleet rejects a Cable whose two ends occupy the same termination: the same
+component and position, unless both name different lanes. Two ends of one
+NetBox cable on one port always name different lanes, because each lane number
+is one interface, lane 1 is the port's own interface, and a NetBox interface
+takes one cable. Two NetBox cables on different lanes of a port become two
+Cables whose ends name the same port and different lanes.
+
+**Records written before lanes were recognized.** Those Devices hold a
+component for each lane, with its instance ID, and their Cables name those
+components. On the next reconcile the planned Device drops the lane
+components and the Cables move to the port with their lane. This is the
+staged move in [Component IDs](#component-ids): the Device's interim keeps
+the lane components that existing Cables name, the Cables are applied, and the
+planned Device then drops them. A lane with no Cable is dropped by the first
+apply. Server-side apply removes every lane component entry this controller
+alone applied, and the lane's `interfaces` entry with it; nothing of them is
+left. A field another writer set on a lane component keeps that entry, as for
+any moved component, and a Cable this plan does not write keeps naming the
+lane component and is reported as an undelivered reference. The next
+reconcile writes nothing.
 
 ### Cable references
 
@@ -571,6 +646,9 @@ applied gains what later versions map:
 - Devices applied while every component had its instance ID move to template
   IDs, with their Cables, as described in
   [Component IDs](#component-ids).
+- Devices applied with a component for each breakout lane drop them, and
+  their Cables move to the port with `breakoutLane`, as described in
+  [Breakout lanes](#breakout-lanes).
 - Turning on `bmc` for a mapping whose Devices already exist, or fixing an
   address later, updates those Devices' `spec.bmc`, which Fleet does not keep
   immutable. This applies only to Devices `netbox-provider` applied: a Device
@@ -613,6 +691,7 @@ fixed budget.
 | Records not written by this controller are never adopted | Same name without matching correlation labels is `Quarantined/NameConflict`, even with an identical spec; Flux labels are named in the message | `never adopts an identical record that lacks this controller's labels`, `rejects an existing name from another writer`, `TestSameNameWithoutOurLabelsIsNeverAdopted` |
 | Equal records are no-ops; owned fields follow NetBox | Correlated by labels and this controller's apply ownership; unchanged digest and values send nothing, differences are `Update`. Records it did not apply are `Quarantined/NotApplyOwned` | `then is a no-op`, `TestOwnedFieldChangeIsUpdated`, `TestRecordNotAppliedByThisControllerIsNeverAdopted` |
 | A template edit moves component IDs once, with no dangling Cable | One Device Update per affected Device, staged through its interim; its Cables and DeviceType are updated in the same plan; the next plan writes nothing | `TestTemplateChangesMoveComponentIDsInOneDeviceUpdate`, `moves one component between its template and instance IDs with one Device update each way` |
+| Inventory records physical ports only | A breakout lane, recognized only by its manufacturer's naming rule and its device type's templates, is not a component; a cable on it names its port and `breakoutLane`; a lane component already applied is dropped through the staged move | `TestBreakoutLanesAreNotComponents`, `TestCablesOnABrokenOutPortNameThePortAndLane`, `TestPlannedLaneCablesDoNotBreakOutAPort`, `TestOtherManufacturersKeepEveryInterface`, `TestLaneComponentsMoveToTheirPortOnTheNextReconcile`, `records the switch's ports only, and its Cables on the port with their lanes, which Fleet admits`, `drops lane components already recorded and moves their Cables to the port on the next reconcile` |
 | Undelivered Cable references and interim Devices are visible | `CableReferencesDelivered`, `status.undeliveredCableReferences`, `status.interimDevices` and two gauges, recomputed from Fleet on every reconcile | `TestUndeliveredReferences`, `is True with zero gauges when every Cable names components its Device has`, `lists a Device left interim by a blocked Cable write, and recovers once the Cable lands`, `reports a Cable this plan does not write that names a component its Device dropped, on every reconcile`, `previews the undelivered references Create mode would leave, writing nothing`, `reports no interim Device for a staged move, since nothing is applied`, `caps interimDevices at 100 and waitingFor at 16, keeps the full count, and the status write succeeds`, `drops a deleted source's series` |
 | Identity collisions are quarantined | Serial, system UUID, asset tag, provider host ID, or provider host ID versus serial matching another Device | `quarantines an identity collision`, `TestIdentityCollisionsAreQuarantined` |
 | No duplicate of a source already labelled under another name | `Quarantined/SourceAlreadyRecorded` | `TestSourceLabelledUnderAnotherNameIsNotDuplicated` |
