@@ -59,7 +59,7 @@ var WriteKinds = []string{KindRack, KindPowerFeed, KindManufacturer, KindDeviceT
 var MapLists = map[string]map[string][]string{
 	KindPowerFeed:   {"spec.terminations": {"id"}},
 	KindDeviceType:  {"spec.componentTemplates": {"id"}, "spec.faceplate.banks": {"id"}},
-	KindDeviceClaim: {"spec.ports": {"name"}, "spec.cableRefs": {"name"}},
+	KindDeviceClaim: {"spec.cableRefs": {"name"}},
 	KindDevice:      {"spec.components": {"id"}, "spec.interfaces": {"name"}},
 	KindCable:       {"spec.lanes": {"id"}},
 }
@@ -248,6 +248,9 @@ type CableEndpoint struct {
 	PowerFeedRef *LocalReference `json:"powerFeedRef,omitempty"`
 	ComponentID  string          `json:"componentID"`
 	Position     int32           `json:"position"`
+	// BreakoutLane, 1 to 8, is the strand of a breakout cable that lands on
+	// the position. Unset means the cable occupies the whole position.
+	BreakoutLane *int32 `json:"breakoutLane,omitempty"`
 }
 
 // CableLane is one conductor path of a cable.

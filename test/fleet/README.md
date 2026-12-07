@@ -8,10 +8,10 @@ the owner of the schema.
 | Field | Value |
 | --- | --- |
 | Source repository | `datum-cloud/fleet` |
-| Source | `feat/manual-inventory-records` with datum-cloud/fleet#106, #107 (hardware catalog), #110 (unidentified-device marker), #134 (importer role), and the Device lifecycle, template chassis face and DeviceType faceplate layout fields |
-| Branch head when vendored | `6398b46ad2ad0d76b6ee2e55e3923186bd8ed04c` (`feat/manual-inventory-records`) |
-| Last commit touching the file | `5e67e972c37ad3c28b5bf9365c4e873c5dee016f` |
-| sha256 | `6609923b6df7743d75861eb62edffb9a96d47b2ddab2c6a548404f0c7be8d971` |
+| Source | `feat/manual-inventory-records` with datum-cloud/fleet#106, #107 (hardware catalog), #110 (unidentified-device marker), #134 (importer role), and the Device lifecycle, template chassis face and DeviceType faceplate layout fields, the physical inventory backport from datum-cloud/fleet#302, and the Cable end `breakoutLane` from datum-cloud/fleet#373 |
+| Branch head when vendored | `385a30dd385f383c239d59f67b9f9532e40712c8` (`feat/manual-inventory-records`) |
+| Last commit touching the file | `385a30dd385f383c239d59f67b9f9532e40712c8` |
+| sha256 | `1773a866539ef2f024ba194c73efb5f1728e31b8ad4fe2ff99393c1fd4c32156` |
 
 Fleet's Device CRD enables the status subresource but declares `status` as an
 empty object, which prunes every status field. The envtest suite reads this file
