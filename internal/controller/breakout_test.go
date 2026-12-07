@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -60,11 +61,12 @@ var _ = Describe("breakout lanes", func() {
 		return out
 	}
 
-	// addSwitch adds a switch by a manufacturer with the given slug. Its type
-	// lists Ethernet1/1 and Ethernet2/1; the device also has lanes Ethernet1/2
-	// and Ethernet1/3 of Ethernet1/1. One cable joins the two lanes, and one
-	// joins Ethernet1/1 to Ethernet2/1.
-	addSwitch := func(h *harness, slug string) {
+	// addSwitch adds an active switch by a manufacturer with the given slug,
+	// in rack 100 and the given location. Its type lists Ethernet1/1 and
+	// Ethernet2/1; the device also has lanes Ethernet1/2 and Ethernet1/3 of
+	// Ethernet1/1. One cable joins the two lanes, and one joins Ethernet1/1 to
+	// Ethernet2/1.
+	addSwitch := func(h *harness, slug string, location any) {
 		ref := func(id int) map[string]any { return map[string]any{"id": float64(id)} }
 		h.server.Add(netbox.CollectionManufacturers, map[string]any{"id": float64(52), "name": "Example Switch Vendor", "slug": slug})
 		h.server.Add(netbox.CollectionDeviceTypes, map[string]any{"id": float64(505), "model": "Example 1U Breakout Switch", "slug": "example-1u-breakout",
@@ -73,7 +75,7 @@ var _ = Describe("breakout lanes", func() {
 			h.server.Add(netbox.CollectionInterfaceTemplates, map[string]any{"id": float64(id), "device_type": ref(505), "name": name, "type": map[string]any{"value": "100gbase-x-qsfp28"}})
 		}
 		h.server.Add(netbox.CollectionDevices, map[string]any{"id": float64(1009), "name": "example-switch-b", "device_type": ref(505), "role": map[string]any{"id": float64(8), "slug": "switch"},
-			"site": ref(1), "location": ref(10), "rack": ref(100), "serial": "SYNTH-CHASSIS-0009"})
+			"site": ref(1), "location": location, "rack": ref(100), "serial": "SYNTH-CHASSIS-0009", "status": map[string]any{"value": "active"}})
 		for id, name := range map[int]string{2100: "Ethernet1/1", 2101: "Ethernet1/2", 2102: "Ethernet1/3", 2104: "Ethernet2/1"} {
 			h.server.Add(netbox.CollectionInterfaces, map[string]any{"id": float64(id), "device": ref(1009), "name": name, "type": map[string]any{"value": "25gbase-x-sfp28"}})
 		}
@@ -91,7 +93,7 @@ var _ = Describe("breakout lanes", func() {
 
 	It("records the switch's ports only, and its Cables on the port with their lanes, which Fleet admits", func() {
 		h := newHarness()
-		addSwitch(h, "arista")
+		addSwitch(h, "arista", map[string]any{"id": float64(10)})
 		h.withSourceAndToken(netboxv1alpha1.SourceModeCreate)
 		_, err := h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
@@ -112,7 +114,7 @@ var _ = Describe("breakout lanes", func() {
 		h := newHarness()
 		// Before lanes were recognized, every interface was a component: a
 		// manufacturer without a lane rule reproduces those records.
-		addSwitch(h, "example-switch-vendor")
+		addSwitch(h, "example-switch-vendor", map[string]any{"id": float64(10)})
 		h.withSourceAndToken(netboxv1alpha1.SourceModeCreate)
 		_, err := h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
@@ -163,5 +165,182 @@ var _ = Describe("breakout lanes", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.recorder.Applies()[before:]).To(BeEmpty())
 		Expect(h.source().Status.Plan.Update).To(BeZero())
+	})
+
+	// sharedSwitch writes the switch as recorded before lanes were recognized
+	// through the shared physical writer, with a length on each Cable and the
+	// draw of a power inlet, and returns the harness in shared mode. The vendored
+	// Fleet CRD admits breakoutLane and carries every physical leaf, so the
+	// Fleet schema pin is taken from it.
+	sharedSwitch := func() *harness {
+		h, pins, _ := ordinaryTwoSiteFixture()
+		// Each site's read lists only its own components and cables.
+		h.server.ScopeThroughDevices()
+		addSwitch(h, "example-switch-vendor", nil)
+		h.server.Add(netbox.CollectionPowerPorts, map[string]any{"id": float64(2200), "device": map[string]any{"id": float64(1009)}, "name": "PSU1",
+			"type": map[string]any{"value": "iec-60320-c14"}, "maximum_draw": float64(90), "allocated_draw": float64(40)})
+		for id, length := range map[int]string{5100: "1.500", 5101: "2.000"} {
+			h.server.Set(netbox.CollectionCables, id, "length", length)
+			h.server.Set(netbox.CollectionCables, id, "length_unit", map[string]any{"value": "m"})
+			h.server.Set(netbox.CollectionCables, id, "color", nil)
+		}
+		var mapping netboxv1alpha1.NetBoxMapping
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: "example"}, &mapping)).To(Succeed())
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mapping.ResourceVersion}
+		// The first pass creates the records, the second adds the physical
+		// leaves to them, and the third finds nothing to write.
+		for range 3 {
+			_, err := h.reconcile()
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v %+v", h.source().Status.Conditions, h.source().Status.Records)
+		Expect(componentIDs(h.namespace)).To(ConsistOf("interface-templates-760", "interface-templates-761", "interfaces-2101", "interfaces-2102", "power-ports-2200"))
+		for cable, length := range map[string]string{portCable: "1.5", laneCable: "2"} {
+			Expect(get(h.namespace, fleet.KindCable, cable).Object["spec"]).To(HaveKeyWithValue("length", map[string]any{"value": length, "unit": "m"}))
+		}
+		return h
+	}
+	inlet := func(namespace string) map[string]any {
+		comps, _, _ := unstructured.NestedSlice(get(namespace, fleet.KindDevice, deviceName).Object, "spec", "components")
+		for _, c := range comps {
+			if c.(map[string]any)["id"] == "power-ports-2200" {
+				return c.(map[string]any)
+			}
+		}
+		return nil
+	}
+	// watchDangling records, before every apply, each Cable end on the switch
+	// that names a component the switch does not have.
+	watchDangling := func(h *harness) func() []string {
+		var mu sync.Mutex
+		var seen []string
+		h.recorder.beforeApply = func(string, string) {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = append(seen, dangling(h.namespace)...)
+		}
+		DeferCleanup(func() { h.recorder.beforeApply = nil })
+		return func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string{}, seen...)
+		}
+	}
+
+	It("moves lane Cables to the port through the shared physical writer, keeping their lengths", func() {
+		h := sharedSwitch()
+		// The fixture holds records unrelated to the switch.
+		held := h.source().Status.Plan.Unresolved + h.source().Status.Plan.Quarantined
+		h.server.Set(netbox.CollectionManufacturers, 52, "slug", "arista")
+		seen := watchDangling(h)
+		before := len(h.recorder.Applies())
+		// An interrupted move: the lane Cable's write has an unknown outcome
+		// after the interim Device landed. The Device keeps the lanes, and the
+		// next pass re-proves it from the interim it applied.
+		failed := false
+		h.recorder.applyError = func(kind, name string) error {
+			if kind == fleet.KindCable && name == laneCable && !failed {
+				failed = true
+				return apierrors.NewServiceUnavailable("synthetic interrupted write")
+			}
+			return nil
+		}
+		DeferCleanup(func() { h.recorder.applyError = nil })
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(failed).To(BeTrue())
+		Expect(condition(h.source(), ConditionApplied).Message).To(ContainSubstring("uncertain"))
+		Expect(componentIDs(h.namespace)).To(ContainElements("interfaces-2101", "interfaces-2102"))
+		Expect(dangling(h.namespace)).To(BeEmpty())
+
+		for range 2 {
+			_, err = h.reconcile()
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(seen()).To(BeEmpty(), "a Cable named a component its Device did not have")
+		Expect(dangling(h.namespace)).To(BeEmpty())
+		Expect(h.recorder.Applies()[before:]).To(ContainElement(fleet.KindDevice + "/" + deviceName))
+
+		Expect(componentIDs(h.namespace)).To(ConsistOf("interface-templates-760", "interface-templates-761", "power-ports-2200"))
+		Expect(inlet(h.namespace)).To(SatisfyAll(HaveKeyWithValue("maximumDrawW", int64(90)), HaveKeyWithValue("allocatedDrawW", int64(40))))
+		l := lane(h.namespace, laneCable)
+		Expect(l["a"]).To(SatisfyAll(HaveKeyWithValue("componentID", "interface-templates-760"), HaveKeyWithValue("breakoutLane", BeNumerically("==", 2))))
+		Expect(l["b"]).To(SatisfyAll(HaveKeyWithValue("componentID", "interface-templates-760"), HaveKeyWithValue("breakoutLane", BeNumerically("==", 3))))
+		Expect(lane(h.namespace, portCable)["a"]).To(HaveKeyWithValue("breakoutLane", BeNumerically("==", 1)))
+		for cable, length := range map[string]string{portCable: "1.5", laneCable: "2"} {
+			obj := get(h.namespace, fleet.KindCable, cable)
+			Expect(obj.Object["spec"]).To(HaveKeyWithValue("length", map[string]any{"value": length, "unit": "m"}))
+			Expect(ownsPhysicalField(obj, plan.FieldManager, "f:spec", "f:length")).To(BeTrue())
+		}
+		s := h.source()
+		for source, kind := range map[string]string{"dcim/devices/1009": fleet.KindDevice, "dcim/cables/5100": fleet.KindCable, "dcim/cables/5101": fleet.KindCable} {
+			Expect(recordFor(s, source, kind).State).NotTo(BeElementOf(netboxv1alpha1.RecordStateUnresolved, netboxv1alpha1.RecordStateQuarantined), source)
+		}
+		Expect(s.Status.Plan.Unresolved+s.Status.Plan.Quarantined).To(Equal(held), "%+v", s.Status.Records)
+		Expect(s.Status.InterimDevices).To(BeEmpty())
+		Expect(condition(s, ConditionApplied).Reason).To(Equal(ReasonApplied))
+
+		// The next pass writes nothing and holds nothing new.
+		before = len(h.recorder.Applies())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()[before:]).To(BeEmpty())
+		s = h.source()
+		Expect(s.Status.Plan.Update + s.Status.Plan.Create).To(BeZero())
+		Expect(s.Status.Plan.Unresolved+s.Status.Plan.Quarantined).To(Equal(held), "%+v", s.Status.Records)
+	})
+
+	It("still holds a Cable whose length another manager owns when its ends also move", func() {
+		h := sharedSwitch()
+		// Another manager takes the port Cable's length. Its end moves to a
+		// lane of the same port, so the switch does not wait for it.
+		taken := map[string]any{"value": "7", "unit": "m"}
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(fleetObject(fleet.KindCable, h.namespace, portCable, map[string]any{"length": taken})),
+			client.FieldOwner("example-length-writer"), client.ForceOwnership)).To(Succeed())
+		held := get(h.namespace, fleet.KindCable, portCable)
+		h.server.Set(netbox.CollectionManufacturers, 52, "slug", "arista")
+		seen := watchDangling(h)
+		before := len(h.recorder.Applies())
+		for range 2 {
+			_, err := h.reconcile()
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(seen()).To(BeEmpty())
+		Expect(h.recorder.Applies()[before:]).NotTo(ContainElement(fleet.KindCable + "/" + portCable))
+		after := get(h.namespace, fleet.KindCable, portCable)
+		Expect(after.GetResourceVersion()).To(Equal(held.GetResourceVersion()))
+		Expect(after.Object["spec"]).To(HaveKeyWithValue("length", taken))
+		Expect(lane(h.namespace, portCable)["a"]).NotTo(HaveKey("breakoutLane"))
+		s := h.source()
+		Expect(recordFor(s, "dcim/cables/5100", fleet.KindCable)).To(SatisfyAll(
+			HaveField("State", netboxv1alpha1.RecordStateUnresolved), HaveField("Reason", "PhysicalProjectionUnqualified")))
+		Expect(recordFor(s, "dcim/cables/5101", fleet.KindCable).State).NotTo(Equal(netboxv1alpha1.RecordStateUnresolved))
+		Expect(componentIDs(h.namespace)).To(ConsistOf("interface-templates-760", "interface-templates-761", "power-ports-2200"))
+		Expect(condition(s, ConditionReady).Reason).To(Equal(ReasonReviewRequired))
+	})
+
+	It("holds the switch and its Cables while a held lane Cable still names its lanes", func() {
+		h := sharedSwitch()
+		// Another manager takes the lane Cable's length, so that Cable is held
+		// and cannot move. Dropping the lanes would leave it naming components
+		// the switch no longer has.
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(fleetObject(fleet.KindCable, h.namespace, laneCable, map[string]any{"length": map[string]any{"value": "7", "unit": "m"}})),
+			client.FieldOwner("example-length-writer"), client.ForceOwnership)).To(Succeed())
+		h.server.Set(netbox.CollectionManufacturers, 52, "slug", "arista")
+		before := len(h.recorder.Applies())
+		for range 2 {
+			_, err := h.reconcile()
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(h.recorder.Applies()[before:]).To(BeEmpty())
+		Expect(componentIDs(h.namespace)).To(ConsistOf("interface-templates-760", "interface-templates-761", "interfaces-2101", "interfaces-2102", "power-ports-2200"))
+		Expect(dangling(h.namespace)).To(BeEmpty())
+		s := h.source()
+		Expect(recordFor(s, "dcim/devices/1009", fleet.KindDevice)).To(SatisfyAll(
+			HaveField("State", netboxv1alpha1.RecordStateUnresolved), HaveField("Reason", "PhysicalProjectionUnqualified"),
+			HaveField("Message", ContainSubstring(fleet.KindCable+"/"+laneCable))))
+		for _, cable := range []string{"dcim/cables/5100", "dcim/cables/5101"} {
+			Expect(recordFor(s, cable, fleet.KindCable).State).To(Equal(netboxv1alpha1.RecordStateUnresolved), cable)
+		}
 	})
 })

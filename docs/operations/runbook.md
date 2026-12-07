@@ -189,6 +189,9 @@ source ID holds that source rather than falling back to ordinary Create.
    Repeat Observe with this release: earlier enrichment-only counts did not
    authorize ordinary creates. The new `creates` count covers baseline records;
    physical fields are added only after an existing binding is qualified.
+   The `updates` count includes ordinary changes to qualified Devices, Cables
+   and PowerFeeds, such as Cables moving onto a breakout lane of their port.
+   Earlier releases held these as `PhysicalProjectionUnqualified`.
 2. Verify there is exactly one writer deployment for this inventory and all
    revisions use the same leader-election namespace and Lease. Retain its
    existing source, `Create` mode, `Operator` writer, service account, mounted

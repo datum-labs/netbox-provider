@@ -39,6 +39,8 @@ type Server struct {
 	acceptOnly string
 	requests   atomic.Int32
 	auth       []string
+	// throughDevices scopes components and cables by their devices' sites.
+	throughDevices bool
 }
 
 // Collections served, matching the reader's collections.
@@ -57,6 +59,13 @@ var Collections = []string{
 // fake filters by site_id. NetBox resolves the filter through the device or
 // panel for the others; the fixtures hold only in-scope records for those.
 var siteFiltered = map[string]bool{"dcim/locations": true, "dcim/racks": true, "dcim/devices": true, "dcim/power-panels": true}
+
+// terminationCollections are the component collections a cable end names.
+var terminationCollections = map[string]string{
+	"dcim.interface": "dcim/interfaces", "dcim.frontport": "dcim/front-ports", "dcim.rearport": "dcim/rear-ports",
+	"dcim.powerport": "dcim/power-ports", "dcim.poweroutlet": "dcim/power-outlets",
+	"dcim.consoleport": "dcim/console-ports", "dcim.consoleserverport": "dcim/console-server-ports",
+}
 
 // FixtureDir is the directory of the synthetic fixture collections.
 func FixtureDir() string {
@@ -89,6 +98,16 @@ func New(data map[string][]map[string]any) *Server {
 	s.Config.ErrorLog = log.New(io.Discard, "", 0)
 	s.StartTLS()
 	return s
+}
+
+// ScopeThroughDevices makes site_id select a component by its device's site
+// and a cable by the sites of the devices its ends are on, as NetBox does, so
+// a two-site read sees each component and cable once. Without it, the
+// fixtures' rule applies: every component and cable is in scope.
+func (s *Server) ScopeThroughDevices() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.throughDevices = true
 }
 
 // URL returns the installation root including the prefix.
@@ -198,6 +217,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	filtered := filter(records, collection, query)
+	if sites := query["site_id"]; s.throughDevices && len(sites) > 0 {
+		filtered = s.throughDevice(filtered, collection, sites)
+	}
 	offset, _ := strconv.Atoi(query.Get("offset"))
 	end := min(offset+s.pageSize, len(filtered))
 	if offset > len(filtered) {
@@ -215,6 +237,46 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		next = &link
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"count": len(filtered), "next": next, "previous": nil, "results": filtered[offset:end]})
+}
+
+// throughDevice keeps the rows on a device in sites, and the cables with an
+// end on one. Rows without a device, other than cables, are kept.
+func (s *Server) throughDevice(records []map[string]any, collection string, sites []string) []map[string]any {
+	deviceIn := func(device any) bool {
+		ref, _ := device.(map[string]any)
+		for _, d := range s.data["dcim/devices"] {
+			if site, _ := d["site"].(map[string]any); ref != nil && site != nil && fmt.Sprint(d["id"]) == fmt.Sprint(ref["id"]) {
+				return slices.Contains(sites, fmt.Sprint(site["id"]))
+			}
+		}
+		return false
+	}
+	in := func(row map[string]any) bool {
+		if collection != "dcim/cables" {
+			_, onDevice := row["device"]
+			return !onDevice || deviceIn(row["device"])
+		}
+		for _, side := range []string{"a_terminations", "b_terminations"} {
+			data, _ := json.Marshal(row[side])
+			var ends []map[string]any
+			_ = json.Unmarshal(data, &ends)
+			for _, end := range ends {
+				for _, part := range s.data[terminationCollections[fmt.Sprint(end["object_type"])]] {
+					if fmt.Sprint(part["id"]) == fmt.Sprint(end["object_id"]) && deviceIn(part["device"]) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	out := []map[string]any{}
+	for _, row := range records {
+		if in(row) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 func filter(records []map[string]any, collection string, query url.Values) []map[string]any {
