@@ -251,6 +251,7 @@ func Build(in Input) *Plan {
 	b.propagate()
 	b.interims()
 	b.propagate()
+	b.unwaited()
 	b.retained()
 	return b.plan
 }
@@ -726,10 +727,8 @@ func normalize(v any) map[string]any {
 // is how a removal reaches Fleet; items only other managers own are theirs.
 // Every other list, including sets, and every scalar must be equal.
 //
-// The applied digest alone does not catch every unwanted item: a Device's
-// interim apply (see interims) carries the planned digest but keeps old
-// components, which must go once their Cables move. So ownership is read from
-// managed fields. owned holds, per map-list path, the keys of the items this
+// The applied digest is not trusted alone to prove the live items, so
+// ownership is read from managed fields. owned holds, per map-list path, the keys of the items this
 // controller's apply owns; nil means ownership is unknown, and then every
 // unwanted live item is a difference, since re-applying is always safe.
 func covers(lists map[string][]string, owned map[string]map[string]bool, path string, want, got map[string]any) bool {
@@ -983,7 +982,8 @@ func (b *builder) propagate() {
 // existing Cable this plan does not write cannot move, and is named in the
 // Device's message instead. A Device whose interim would exceed Fleet's
 // component limit is applied in one step, and its Cables name missing
-// components until they are applied later in the same reconcile.
+// components until they are applied later in the same reconcile. With the
+// physical profile, either case holds the Device, and so its Cables, instead.
 func (b *builder) interims() {
 	updating := map[string]bool{}
 	for _, c := range b.plan.Candidates {
@@ -1046,19 +1046,73 @@ func (b *builder) interims() {
 				keep = append(keep, part)
 			}
 		}
+		// The physical profile writes no Device that leaves a Cable naming a
+		// component the Device lacks.
+		physical := b.in.Snapshot.Physical != nil
 		if len(stranded) > 0 {
-			c.Message = strings.TrimPrefix(c.Message+"; "+fmt.Sprintf("existing Cables %s, which this plan does not write, still name components this update removes", strings.Join(sortedKeys(stranded), ", ")), "; ")
+			message := fmt.Sprintf("existing Cables %s, which this plan does not write, still name components this update removes", strings.Join(sortedKeys(stranded), ", "))
+			if physical && c.Action == ActionUpdate {
+				c.Action, c.Reason, c.Message = ActionUnresolved, physicalReason, message
+			} else {
+				c.Message = strings.TrimPrefix(c.Message+"; "+message, "; ")
+			}
 		}
 		if len(keep) == 0 || c.Action != ActionUpdate {
 			continue
 		}
 		if len(planned)+len(keep) > maxComponents {
+			if physical {
+				c.Action, c.Reason, c.Message = ActionUnresolved, physicalReason, "keeping the components its Cables name until they move would exceed Fleet's component limit, and the physical profile does not apply the Device in one step"
+				continue
+			}
 			c.Message = strings.TrimPrefix(c.Message+"; "+"the Device is applied in one step: keeping the components its Cables name until they move would exceed Fleet's component limit", "; ")
 			continue
 		}
 		interim := c.Object.DeepCopy()
 		_ = unstructured.SetNestedSlice(interim.Object, append(append([]any{}, planned...), keep...), "spec", "components")
+		// The interim records its own digest, so a Device left interim proves
+		// what this controller applied to it, as the physical profile needs.
+		annotations := interim.GetAnnotations()
+		annotations[AnnotationAppliedDigest] = AppliedDigest(interim)
+		interim.SetAnnotations(annotations)
 		c.Interim, c.Holders = interim, sortedKeys(holders)
+	}
+}
+
+// unwaited holds, under the physical profile, each staged Device that waits
+// for a Cable propagate has since blocked, such as one whose other Device is
+// held. Its interim would be applied on every pass while the Cable never
+// moves. Holding a Device blocks its Cables, which can leave another staged
+// Device waiting, so this repeats until nothing changes; each round clears
+// at least one interim, so it ends. Without the profile the plan is kept.
+func (b *builder) unwaited() {
+	if b.in.Snapshot.Physical == nil {
+		return
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, c := range b.plan.Candidates {
+			if c.Kind != fleet.KindDevice || c.Interim == nil {
+				continue
+			}
+			var blocked []string
+			for _, key := range c.Holders {
+				if h := b.byKey[key]; h == nil || h.Action != ActionUpdate {
+					blocked = append(blocked, key)
+				}
+			}
+			if len(blocked) == 0 && c.Action == ActionUpdate {
+				continue
+			}
+			c.Interim, c.Holders, changed = nil, nil, true
+			if c.Action == ActionUpdate {
+				c.Action, c.Reason = ActionUnresolved, physicalReason
+				c.Message = "waits for " + strings.Join(blocked, ", ") + ", which this plan does not write; the physical profile does not apply the Device in one step"
+			}
+		}
+		if changed {
+			b.propagate()
+		}
 	}
 }
 

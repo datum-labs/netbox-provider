@@ -424,7 +424,11 @@ alone applied, and the lane's `interfaces` entry with it; nothing of them is
 left. A field another writer set on a lane component keeps that entry, as for
 any moved component, and a Cable this plan does not write keeps naming the
 lane component and is reported as an undelivered reference. The next
-reconcile writes nothing.
+reconcile writes nothing. The shared physical writer makes the same move; a
+moved Cable keeps the physical fields this controller applied, such as its
+length, when NetBox still reports them. It holds the Device instead of
+leaving a Cable it does not write naming a lane component (see
+[physical reconciliation](physical-reconciliation.md)).
 
 ### Cable references
 
@@ -630,10 +634,10 @@ A live item the plan does not name is drift only if this controller owns it,
 read from the `k:{...}` entries of its server-side apply in the record's
 managed fields. An item only other managers own is theirs and is never
 compared. An item this controller owns is drift, because applying without it
-is how a removal in NetBox reaches Fleet. The applied digest alone would not
-catch every such item: a Device's interim apply during the move to template
-IDs (see **Migration** below) carries the planned digest while it keeps old
-components, which must still go once their Cables move. When this
+is how a removal in NetBox reaches Fleet. A Device's interim apply during the
+move to template IDs (see **Migration** below) records the interim's own
+digest, so a Device it left differs from the plan by its digest as well as by
+the old components it keeps, which must still go once their Cables move. When this
 controller's managed fields are missing or unreadable, ownership is unknown
 and every extra item is drift, since re-applying is always safe. A test checks
 `fleet.MapLists` against the vendored CRD, so a new map-list in Fleet's schema

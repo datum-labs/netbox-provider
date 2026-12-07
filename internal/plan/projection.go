@@ -311,7 +311,6 @@ func (b *builder) enrich(candidate *Candidate, current *unstructured.Unstructure
 		}
 		return true
 	}
-	ordinary := candidate.Object.DeepCopy()
 	switch candidate.Kind {
 	case fleet.KindPowerFeed, fleet.KindCable:
 		facts := projection.Feeds[id]
@@ -340,8 +339,17 @@ func (b *builder) enrich(candidate *Candidate, current *unstructured.Unstructure
 			}
 			part := binding.component.ID
 			want, prior, stored := desiredRows[part], priorRows[part], liveRows[part]
-			if want == nil || prior == nil || stored == nil {
+			if want == nil || (prior != nil && stored == nil) {
 				return false
+			}
+			// A row this controller has not applied, such as one the plan
+			// adds, holds no leaf it owns. A leaf another manager wrote on
+			// it still holds the record in apply.
+			if prior == nil {
+				prior = map[string]any{}
+			}
+			if stored == nil {
+				stored = map[string]any{}
 			}
 			var others []map[string]any
 			for _, manager := range foreign {
@@ -363,8 +371,33 @@ func (b *builder) enrich(candidate *Candidate, current *unstructured.Unstructure
 			}
 		}
 	}
-	if !reflect.DeepEqual(normalize(previous), normalize(ordinary.Object["spec"])) {
-		return false
+	// The ordinary spec may differ from the one this controller applied; it
+	// is written as an ordinary update. Every physical leaf this controller
+	// owns on the record, or on a component row the plan keeps, must have
+	// been proven above. A leaf on a row the plan removes goes with the row.
+	for _, key := range physicalLeaves(candidate.Kind) {
+		if _, left := previous[key]; left {
+			return false
+		}
+	}
+	kept, applied := componentIndex(spec), componentIndex(previous)
+	for part, row := range applied {
+		for _, key := range componentLeaves {
+			if _, left := row[key]; left && kept[part] != nil {
+				return false
+			}
+		}
+	}
+	// Removing a row this controller applied also releases its name and
+	// type. If another manager has any field on that row, the row stays
+	// without them, which Fleet rejects, so the removal holds instead. This
+	// covers a staged move too, whose planned Device drops the row.
+	for _, manager := range foreign {
+		for part := range componentIndex(manager) {
+			if applied[part] != nil && kept[part] == nil {
+				return false
+			}
+		}
 	}
 	annotations := desired.GetAnnotations()
 	annotations[AnnotationAppliedDigest] = AppliedDigest(desired)
