@@ -69,8 +69,9 @@ type breakout struct {
 //   - neither is a virtual, LAG or bridge interface, nor installed by a module,
 //     since a device type's templates never describe a module's components.
 //
-// Any other interface, such as an extra physical port the device type does
-// not list, is a component as before.
+// Any other interface is a component as before. A device type that lists
+// Ethernet<N>/1 and not Ethernet<N>/2 says the cage has one port, so an
+// interface named Ethernet<N>/2 on such a device is always read as a lane.
 //
 // So two ends of one cable on one port always name different lanes, as Fleet
 // requires: each lane number is one interface, lane 1 is the port's own

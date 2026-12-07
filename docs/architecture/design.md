@@ -380,8 +380,10 @@ all of these hold:
   lane's name;
 - neither is a virtual, LAG or bridge interface, nor installed by a module.
 
-Any other interface, such as an extra physical port the device type does not
-list, keeps being imported, with its instance ID.
+Any other interface keeps being imported, with its instance ID. A device type
+that lists `Ethernet<N>/1` and not `Ethernet<N>/2` says the cage has one port,
+so an interface named `Ethernet<N>/2` on such a device is always read as a
+lane.
 
 A lane is left out of the Device's `components` and `interfaces`, so its MAC
 is not expected either. A cable end on a lane names the port's component, with
