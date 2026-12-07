@@ -380,10 +380,21 @@ func (b *builder) enrich(candidate *Candidate, current *unstructured.Unstructure
 			return false
 		}
 	}
-	kept := componentIndex(spec)
-	for part, row := range componentIndex(previous) {
+	kept, applied := componentIndex(spec), componentIndex(previous)
+	for part, row := range applied {
 		for _, key := range componentLeaves {
 			if _, left := row[key]; left && kept[part] != nil {
+				return false
+			}
+		}
+	}
+	// Removing a row this controller applied also releases its name and
+	// type. If another manager has any field on that row, the row stays
+	// without them, which Fleet rejects, so the removal holds instead. This
+	// covers a staged move too, whose planned Device drops the row.
+	for _, manager := range foreign {
+		for part := range componentIndex(manager) {
+			if applied[part] != nil && kept[part] == nil {
 				return false
 			}
 		}

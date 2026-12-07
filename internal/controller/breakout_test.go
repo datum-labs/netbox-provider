@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -420,5 +421,95 @@ var _ = Describe("breakout lanes", func() {
 		Expect(comps).To(ContainElement(Equal(row)))
 		Expect(recordFor(h.source(), "dcim/devices/1009", fleet.KindDevice)).To(SatisfyAll(
 			HaveField("State", netboxv1alpha1.RecordStateUnresolved), HaveField("Reason", "PhysicalProjectionUnqualified")))
+	})
+	// deviceUnwritten reconciles twice and checks that nothing was written
+	// to the switch and that it is held for physical reasons.
+	deviceUnwritten := func(h *harness, device, source string) {
+		before := len(h.recorder.Applies())
+		for range 2 {
+			_, err := h.reconcile()
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(h.recorder.Applies()[before:]).NotTo(ContainElement(fleet.KindDevice+"/"+device), "%+v", h.source().Status.Records)
+		Expect(recordFor(h.source(), source, fleet.KindDevice)).To(SatisfyAll(
+			HaveField("State", netboxv1alpha1.RecordStateUnresolved), HaveField("Reason", "PhysicalProjectionUnqualified")))
+	}
+
+	It("holds the switch instead of dropping a component another manager has a field on", func() {
+		h := sharedSwitch()
+		// Another manager takes the inlet's allocated draw, and the inlet is
+		// then deleted in NetBox. Dropping the row would leave it with only
+		// that field, and Fleet requires a component's name and type.
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(fleetObject(fleet.KindDevice, h.namespace, deviceName, map[string]any{"components": []any{
+			map[string]any{"id": "power-ports-2200", "allocatedDrawW": int64(40)},
+		}})), client.FieldOwner("example-power-writer"), client.ForceOwnership)).To(Succeed())
+		h.server.Remove(netbox.CollectionPowerPorts, 2200)
+		stored := get(h.namespace, fleet.KindDevice, deviceName)
+		deviceUnwritten(h, deviceName, "dcim/devices/1009")
+		after := get(h.namespace, fleet.KindDevice, deviceName)
+		Expect(after.GetResourceVersion()).To(Equal(stored.GetResourceVersion()))
+		Expect(after.GetManagedFields()).To(Equal(stored.GetManagedFields()))
+		Expect(inlet(h.namespace)).To(HaveKeyWithValue("allocatedDrawW", int64(40)))
+		Expect(ownsPhysicalField(after, "example-power-writer", "f:spec", "f:components", `k:{"id":"power-ports-2200"}`, "f:allocatedDrawW")).To(BeTrue())
+	})
+
+	It("holds the lane move when another manager has a field on a lane component", func() {
+		h := sharedSwitch()
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(fleetObject(fleet.KindDevice, h.namespace, deviceName, map[string]any{"components": []any{
+			map[string]any{"id": "interfaces-2101", "assetTag": "EXAMPLE-TAG"},
+		}})), client.FieldOwner("example-layout"))).To(Succeed())
+		h.server.Set(netbox.CollectionManufacturers, 52, "slug", "arista")
+		before := len(h.recorder.Applies())
+		deviceUnwritten(h, deviceName, "dcim/devices/1009")
+		Expect(h.recorder.Applies()[before:]).To(BeEmpty())
+		Expect(componentIDs(h.namespace)).To(ContainElements("interfaces-2101", "interfaces-2102"))
+		Expect(dangling(h.namespace)).To(BeEmpty())
+	})
+
+	It("holds a Device whose interim would exceed Fleet's component limit", func() {
+		const ports = 130
+		big := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1011"}, fleet.KindDevice)
+		ref := func(id int) map[string]any { return map[string]any{"id": float64(id)} }
+		h := sharedSwitch(func(h *harness) {
+			// A device whose type lists every one of its ports. The templates
+			// are renamed first, so the ports are recorded with instance IDs,
+			// as an earlier version did. Pairs of ports are cabled together.
+			h.server.Add(netbox.CollectionDeviceTypes, map[string]any{"id": float64(506), "model": "Example Dense Switch", "slug": "example-dense",
+				"manufacturer": map[string]any{"id": float64(52), "name": "Example Switch Vendor"}, "u_height": float64(1)})
+			h.server.Add(netbox.CollectionDevices, map[string]any{"id": float64(1011), "name": "example-switch-d", "device_type": ref(506), "role": map[string]any{"id": float64(8), "slug": "switch"},
+				"site": ref(1), "location": nil, "rack": ref(100), "serial": "SYNTH-CHASSIS-0011", "status": map[string]any{"value": "active"}})
+			for i := range ports {
+				h.server.Add(netbox.CollectionInterfaceTemplates, map[string]any{"id": float64(8000 + i), "device_type": ref(506), "name": fmt.Sprintf("port%d (renamed)", i), "type": map[string]any{"value": "25gbase-x-sfp28"}})
+				h.server.Add(netbox.CollectionInterfaces, map[string]any{"id": float64(9000 + i), "device": ref(1011), "name": fmt.Sprintf("port%d", i), "type": map[string]any{"value": "25gbase-x-sfp28"}})
+			}
+			for i := 0; i < ports; i += 2 {
+				h.server.Add(netbox.CollectionCables, map[string]any{"id": float64(7000 + i), "type": "dac-passive", "status": map[string]any{"value": "connected"},
+					"length": nil, "length_unit": nil, "color": nil,
+					"a_terminations": []any{map[string]any{"object_type": "dcim.interface", "object_id": float64(9000 + i)}},
+					"b_terminations": []any{map[string]any{"object_type": "dcim.interface", "object_id": float64(9001 + i)}}})
+			}
+			mapping := &netboxv1alpha1.NetBoxMapping{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: "example"}, mapping)).To(Succeed())
+			mapping.Spec.Devices = append(mapping.Spec.Devices, netboxv1alpha1.DeviceMapping{ID: 1011, Classification: netboxv1alpha1.DeviceClassificationPhysical,
+				SerialMeaning: netboxv1alpha1.SerialMeaningChassis, Placement: netboxv1alpha1.PlacementScopeRackMembership})
+			Expect(k8sClient.Update(ctx, mapping)).To(Succeed())
+		})
+		comps, _, _ := unstructured.NestedSlice(get(h.namespace, fleet.KindDevice, big).Object, "spec", "components")
+		Expect(comps).To(HaveLen(ports))
+		Expect(comps[0]).To(HaveKeyWithValue("id", "interfaces-9000"))
+		// Restoring the template names moves every port to its template ID.
+		// Keeping the cabled instance IDs until their Cables move would need
+		// twice as many components as Fleet allows.
+		for i := range ports {
+			h.server.Set(netbox.CollectionInterfaceTemplates, 8000+i, "name", fmt.Sprintf("port%d", i))
+		}
+		before := len(h.recorder.Applies())
+		deviceUnwritten(h, big, "dcim/devices/1011")
+		for _, key := range h.recorder.Applies()[before:] {
+			Expect(key).NotTo(HavePrefix(fleet.KindCable+"/"), "a Cable of the held Device was written")
+		}
+		Expect(recordFor(h.source(), "dcim/devices/1011", fleet.KindDevice).Message).To(ContainSubstring("component limit"))
+		after, _, _ := unstructured.NestedSlice(get(h.namespace, fleet.KindDevice, big).Object, "spec", "components")
+		Expect(after).To(Equal(comps))
 	})
 })
