@@ -29,7 +29,7 @@ func input(name, digest string) []byte {
 }
 
 func publishedSchema() *spec3.OpenAPI {
-	manifest := input("fleet.datumapis.com.yaml", "d311fdd2a381ad58b8c251cda4a8c89b8bebb0f98f4526643e236cd4d595b719")
+	manifest := input("fleet.datumapis.com.yaml", "1773a866539ef2f024ba194c73efb5f1728e31b8ad4fe2ff99393c1fd4c32156")
 	overlay := input("device-uuid-transition.patch.yaml", "6a6edbb624e83f1fd6f961d7071dbc579e8484efa9ab6ab06a365c3e952c7dd6")
 	var config struct{ Patch string }
 	if err := yaml.Unmarshal(overlay, &config); err != nil {

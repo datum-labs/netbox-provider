@@ -18,14 +18,14 @@ import (
 )
 
 const ProjectOpenAPIV3 = "ProjectOpenAPIV3"
-const ReviewedProjectSchema = "f2aa36d39d8a8d70d53ff90568e21792646d1f6c995b629f8362f3461e3a13da"
+const ReviewedProjectSchema = "32df926cf1c21a0830cdb32c8d35744718f58eef4e706c97aafd1101350c5205"
 const CandidateProjectSchema = "f3d2bc440f3283934b3156fca20617886c23529271cd6dc3888a8d18ed5ba002"
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
 const maxSchemaBytes = 8 << 20
 
 const diagnostic = "project OpenAPI: "
 
-const reviewedInventory = "55655f59fbef9905958c57fc9579ff487e3de50a3028498a56ea233bc38d749e"
+const reviewedInventory = "64272563ab74cd7d97759e5844220976bd62dadddc5e5531f35f896af76671ef"
 const reviewedMetadata = "af3230fdcd460d542a2a300e92e8bc110de9c7fd9f43391445007c8f8f7eef2b"
 const candidateInventory = "a8662cd1dbfff5200a56bb0e767dbba4abc4c281d3ad4ac9efa9c52434c87f83"
 const candidateMetadata = "d4fd2de6016efb40df449cecf179650df36bcbe42e6f958c3d05e5ea981dedea"

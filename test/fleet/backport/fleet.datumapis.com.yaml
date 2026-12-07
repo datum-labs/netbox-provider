@@ -1007,6 +1007,11 @@ spec:
                           type: integer
                           minimum: 1
                           maximum: 256
+                        breakoutLane:
+                          type: integer
+                          description: Which strand of a breakout cable lands on this position. It describes the cable, not the port's configuration. Absent means the cable occupies the whole position.
+                          minimum: 1
+                          maximum: 8
                       required:
                       - componentID
                       - position
@@ -1019,9 +1024,11 @@ spec:
                   - a
                   - b
                   x-kubernetes-validations:
-                  - rule: '!(self.a.componentID == self.b.componentID && self.a.position == self.b.position && ((has(self.a.deviceRef)
-                      && has(self.b.deviceRef) && self.a.deviceRef.name == self.b.deviceRef.name) || (has(self.a.powerFeedRef)
-                      && has(self.b.powerFeedRef) && self.a.powerFeedRef.name == self.b.powerFeedRef.name)))'
+                  - rule: '!(self.a.componentID == self.b.componentID && self.a.position == self.b.position &&
+                      (!has(self.a.breakoutLane) || !has(self.b.breakoutLane) || self.a.breakoutLane ==
+                      self.b.breakoutLane) && ((has(self.a.deviceRef) && has(self.b.deviceRef) &&
+                      self.a.deviceRef.name == self.b.deviceRef.name) || (has(self.a.powerFeedRef) &&
+                      has(self.b.powerFeedRef) && self.a.powerFeedRef.name == self.b.powerFeedRef.name)))'
                     message: a cable lane must have different endpoints
                 x-kubernetes-list-type: map
                 x-kubernetes-list-map-keys:
@@ -1032,19 +1039,24 @@ spec:
             - medium
             - lanes
             x-kubernetes-validations:
-            - rule: self.lanes.all(l, self.lanes.filter(m, (m.a.componentID == l.a.componentID && m.a.position ==
-                l.a.position && ((has(m.a.deviceRef) && has(l.a.deviceRef) && m.a.deviceRef.name == l.a.deviceRef.name)
-                || (has(m.a.powerFeedRef) && has(l.a.powerFeedRef) && m.a.powerFeedRef.name == l.a.powerFeedRef.name)))
-                || (m.b.componentID == l.a.componentID && m.b.position == l.a.position && ((has(m.b.deviceRef) &&
-                has(l.a.deviceRef) && m.b.deviceRef.name == l.a.deviceRef.name) || (has(m.b.powerFeedRef) && has(l.a.powerFeedRef)
-                && m.b.powerFeedRef.name == l.a.powerFeedRef.name)))).size() == 1 && self.lanes.filter(m, (m.a.componentID
-                == l.b.componentID && m.a.position == l.b.position && ((has(m.a.deviceRef) && has(l.b.deviceRef)
-                && m.a.deviceRef.name == l.b.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.b.powerFeedRef)
-                && m.a.powerFeedRef.name == l.b.powerFeedRef.name))) || (m.b.componentID == l.b.componentID && m.b.position
-                == l.b.position && ((has(m.b.deviceRef) && has(l.b.deviceRef) && m.b.deviceRef.name == l.b.deviceRef.name)
-                || (has(m.b.powerFeedRef) && has(l.b.powerFeedRef) && m.b.powerFeedRef.name == l.b.powerFeedRef.name)))).size()
-                == 1)
-              message: each termination position can occur only once in a cable
+            - rule: 'self.lanes.all(l, self.lanes.filter(m, (m.a.componentID == l.a.componentID && m.a.position ==
+                l.a.position && (!has(m.a.breakoutLane) || !has(l.a.breakoutLane) || m.a.breakoutLane ==
+                l.a.breakoutLane) && ((has(m.a.deviceRef) && has(l.a.deviceRef) && m.a.deviceRef.name ==
+                l.a.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.a.powerFeedRef) && m.a.powerFeedRef.name ==
+                l.a.powerFeedRef.name))) || (m.b.componentID == l.a.componentID && m.b.position == l.a.position &&
+                (!has(m.b.breakoutLane) || !has(l.a.breakoutLane) || m.b.breakoutLane == l.a.breakoutLane) &&
+                ((has(m.b.deviceRef) && has(l.a.deviceRef) && m.b.deviceRef.name == l.a.deviceRef.name) ||
+                (has(m.b.powerFeedRef) && has(l.a.powerFeedRef) && m.b.powerFeedRef.name ==
+                l.a.powerFeedRef.name)))).size() == 1 && self.lanes.filter(m, (m.a.componentID == l.b.componentID &&
+                m.a.position == l.b.position && (!has(m.a.breakoutLane) || !has(l.b.breakoutLane) || m.a.breakoutLane
+                == l.b.breakoutLane) && ((has(m.a.deviceRef) && has(l.b.deviceRef) && m.a.deviceRef.name ==
+                l.b.deviceRef.name) || (has(m.a.powerFeedRef) && has(l.b.powerFeedRef) && m.a.powerFeedRef.name ==
+                l.b.powerFeedRef.name))) || (m.b.componentID == l.b.componentID && m.b.position == l.b.position &&
+                (!has(m.b.breakoutLane) || !has(l.b.breakoutLane) || m.b.breakoutLane == l.b.breakoutLane) &&
+                ((has(m.b.deviceRef) && has(l.b.deviceRef) && m.b.deviceRef.name == l.b.deviceRef.name) ||
+                (has(m.b.powerFeedRef) && has(l.b.powerFeedRef) && m.b.powerFeedRef.name ==
+                l.b.powerFeedRef.name)))).size() == 1)'
+              message: each termination position, or breakout lane of one, can occur only once in a cable
           status:
             type: object
         required:
