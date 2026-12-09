@@ -82,28 +82,107 @@ func ModelKey(slug, model string) string {
 // usedDeviceTypes returns the device types of devices the mapping classifies
 // as physical. Only those types, and their manufacturers, are imported.
 func (b *builder) usedDeviceTypes() map[int64]bool {
-	mappings := map[int64]netboxv1alpha1.DeviceMapping{}
-	for _, m := range b.in.Mapping.Devices {
-		mappings[m.ID] = m
-	}
-	excludedRoles := map[string]bool{}
-	for _, e := range b.in.Mapping.Exclusions {
-		for _, slug := range e.RoleSlugs {
-			excludedRoles[slug] = true
-		}
-	}
 	used := map[int64]bool{}
-	for _, d := range b.in.Snapshot.Devices {
-		m, ok := mappings[d.ID]
-		if !ok || m.Classification != netboxv1alpha1.DeviceClassificationPhysical || d.DeviceType == nil {
-			continue
+	for _, t := range b.in.Snapshot.DeviceTypes {
+		if len(b.mappedDevices(t.ID)) > 0 {
+			used[t.ID] = true
 		}
-		if d.Role != nil && excludedRoles[d.Role.Slug] {
-			continue
-		}
-		used[d.DeviceType.ID] = true
 	}
 	return used
+}
+
+// classUnset says why a DeviceType gets no class: the NetBox slugs of its
+// mapped devices that the mapping does not list ("" for a device with no
+// role), or the different Fleet functions its devices map to.
+type classUnset struct {
+	unmapped []string
+	conflict []string
+}
+
+func (r classUnset) note() string {
+	switch {
+	case len(r.unmapped) > 0:
+		quoted := make([]string, len(r.unmapped))
+		for i, slug := range r.unmapped {
+			quoted[i] = strconv.Quote(slug)
+		}
+		return "no class: the mapping gives NetBox role " + strings.Join(quoted, ", ") + " of a device of this type no Fleet function"
+	case len(r.conflict) > 0:
+		return "no class: devices of this type are deployed with different functions: " + strings.Join(r.conflict, ", ")
+	}
+	return ""
+}
+
+// typeClass sets the DeviceType's class from its mapped devices, the ones
+// usedDeviceTypes counts. NetBox records roles per device, and each maps to
+// that Device's function; the type gets a class only when every such device
+// maps to the same function. A device whose role the mapping does not list,
+// or that has none, leaves the type without a class; so do devices deployed
+// with different functions. A class is never guessed. With no role mapping,
+// nothing is written.
+func (b *builder) typeClass(deviceType int64, spec *fleet.DeviceTypeSpec) classUnset {
+	if b.fleetRoles == nil {
+		return classUnset{}
+	}
+	unmapped, roles := map[string]bool{}, map[string]bool{}
+	for _, d := range b.mappedDevices(deviceType) {
+		slug := ""
+		if d.Role != nil {
+			slug = d.Role.Slug
+		}
+		if role, ok := b.fleetRoles[slug]; ok && slug != "" {
+			roles[role] = true
+		} else {
+			unmapped[slug] = true
+		}
+	}
+	sorted := func(set map[string]bool) []string {
+		var out []string
+		for k := range set {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	switch {
+	case len(unmapped) > 0:
+		return classUnset{unmapped: sorted(unmapped)}
+	case len(roles) > 1:
+		return classUnset{conflict: sorted(roles)}
+	case len(roles) == 1:
+		spec.Class = sorted(roles)[0]
+	}
+	return classUnset{}
+}
+
+// mappedDevices returns the devices of a type that the mapping classifies as
+// physical and no role exclusion removes: the devices usedDeviceTypes counts.
+// The index is built once per plan.
+func (b *builder) mappedDevices(deviceType int64) []netbox.Device {
+	if b.mappedByType == nil {
+		mappings := map[int64]netboxv1alpha1.DeviceMapping{}
+		for _, m := range b.in.Mapping.Devices {
+			mappings[m.ID] = m
+		}
+		excludedRoles := map[string]bool{}
+		for _, e := range b.in.Mapping.Exclusions {
+			for _, slug := range e.RoleSlugs {
+				excludedRoles[slug] = true
+			}
+		}
+		b.mappedByType = map[int64][]netbox.Device{}
+		for _, d := range b.in.Snapshot.Devices {
+			m, ok := mappings[d.ID]
+			if !ok || m.Classification != netboxv1alpha1.DeviceClassificationPhysical || d.DeviceType == nil {
+				continue
+			}
+			if d.Role != nil && excludedRoles[d.Role.Slug] {
+				continue
+			}
+			b.mappedByType[d.DeviceType.ID] = append(b.mappedByType[d.DeviceType.ID], d)
+		}
+	}
+	return b.mappedByType[deviceType]
 }
 
 // catalog plans the Manufacturers and DeviceTypes of the used device types.
@@ -202,7 +281,14 @@ func (b *builder) catalog() {
 		if shape != (fleet.ModelShape{}) {
 			spec.ModelShape = &shape
 		}
+		why := b.typeClass(t.ID, &spec)
 		c := b.add(fleet.KindDeviceType, source, spec, b.ref(TypeDeviceType, t.ID), manufacturer.Key())
+		if why.note() != "" {
+			b.classUnset[c] = why
+			if c.Action == ActionCreate {
+				c.Message = why.note()
+			}
+		}
 		b.deviceTypeByID[t.ID] = c
 		group := manufacturer.Name + "/" + key
 		byKey[group] = append(byKey[group], c)

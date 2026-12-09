@@ -154,6 +154,9 @@ type DeviceSpec struct {
 	Components        []Component        `json:"components,omitempty"`
 	InternalMappings  []InternalMapping  `json:"internalMappings,omitempty"`
 	Interfaces        []Interface        `json:"interfaces,omitempty"`
+	// Function is Device.spec.function, written only from a reviewed role
+	// mapping.
+	Function string `json:"function,omitempty"`
 }
 
 // Interface is the written subset of Device.spec.interfaces[]: a network
@@ -187,6 +190,9 @@ type DeviceTypeSpec struct {
 	Model              string              `json:"model"`
 	ModelShape         *ModelShape         `json:"modelShape,omitempty"`
 	ComponentTemplates []ComponentTemplate `json:"componentTemplates,omitempty"`
+	// Class is DeviceType.spec.class, written only when every mapped device
+	// of the type maps to the same function.
+	Class string `json:"class,omitempty"`
 }
 
 // BMC is the written subset of Device.spec.bmc.

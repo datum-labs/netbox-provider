@@ -28,7 +28,7 @@ import (
 
 // vendoredFleetCRDDigest is recorded in test/fleet/README.md with its source
 // commit. Re-vendoring must update both.
-const vendoredFleetCRDDigest = "1773a866539ef2f024ba194c73efb5f1728e31b8ad4fe2ff99393c1fd4c32156"
+const vendoredFleetCRDDigest = "67de5185a616b6cbf21d34b36d53e163a0bb6edb1449747baf915ec10e214515"
 
 var _ = Describe("Fleet admission of generated records", func() {
 	It("uses the recorded vendored Fleet CRD", func() {
@@ -233,6 +233,15 @@ var _ = Describe("netbox.miloapis.com admission", func() {
 		Entry("duplicate device", func(m *netboxv1alpha1.NetBoxMappingSpec) { m.Devices = append(m.Devices, m.Devices[0]) }, "Duplicate value"),
 		Entry("duplicate premises", func(m *netboxv1alpha1.NetBoxMappingSpec) { m.Facilities = append(m.Facilities, m.Facilities[0]) }, "Duplicate value"),
 		Entry("missing revision", func(m *netboxv1alpha1.NetBoxMappingSpec) { m.Revision = "" }, "revision"),
+		Entry("unknown Fleet role", func(m *netboxv1alpha1.NetBoxMappingSpec) {
+			m.Roles = []netboxv1alpha1.RoleMapping{{RoleSlugs: []string{"leaf-switch"}, Role: "switch"}}
+		}, "Unsupported value"),
+		Entry("one NetBox role mapped twice", func(m *netboxv1alpha1.NetBoxMappingSpec) {
+			m.Roles = []netboxv1alpha1.RoleMapping{
+				{RoleSlugs: []string{"console-server"}, Role: netboxv1alpha1.FleetDeviceRoleNetwork},
+				{RoleSlugs: []string{"pdu", "console-server"}, Role: netboxv1alpha1.FleetDeviceRolePower},
+			}
+		}, "a NetBox role slug may map to one Fleet role only"),
 	)
 })
 

@@ -144,6 +144,15 @@ type Plan struct {
 	// Retained lists existing records from this source that the snapshot
 	// no longer contains. They are retained, never deleted.
 	Retained []Record
+	// UnmappedRoles counts, by NetBox role slug ("" for none), the Devices
+	// planned as Create, Update or Unchanged that get no function because the
+	// mapping's roles do not list the slug. It is nil when the mapping has no
+	// roles.
+	UnmappedRoles map[string]int
+	// ClassConflicts lists, by Fleet name, the DeviceTypes planned as Create,
+	// Update or Unchanged whose mapped devices map to different functions,
+	// with those functions sorted. Such a DeviceType gets no class.
+	ClassConflicts map[string][]string
 }
 
 // Count returns the number of candidates with an action.
@@ -167,6 +176,17 @@ type builder struct {
 	deviceByID map[int64]*Candidate
 	parts      map[int64]*deviceParts
 	bmcRoles   map[string]bool
+	// fleetRoles maps a NetBox role slug to its Fleet role; nil when the
+	// mapping has no roles, so no role is written.
+	fleetRoles map[string]string
+	// classUnset holds each DeviceType candidate given no class, with why,
+	// and functionUnset each Device candidate given no function, with its
+	// NetBox slug; Build counts the ones still written at the end.
+	classUnset    map[*Candidate]classUnset
+	functionUnset map[*Candidate]string
+	// mappedByType indexes mapped devices by NetBox device type ID; see
+	// mappedDevices.
+	mappedByType map[int64][]netbox.Device
 	// manufacturerByID and deviceTypeByID are the catalog candidates by NetBox
 	// ID; canonical maps a planned Manufacturer's name to its canonicalName.
 	manufacturerByID map[int64]*Candidate
@@ -219,6 +239,15 @@ func Build(in Input) *Plan {
 			b.bmcVRFs[vrf] = true
 		}
 	}
+	if len(in.Mapping.Roles) > 0 {
+		b.fleetRoles, b.classUnset, b.functionUnset = map[string]string{}, map[*Candidate]classUnset{}, map[*Candidate]string{}
+		b.plan.UnmappedRoles, b.plan.ClassConflicts = map[string]int{}, map[string][]string{}
+		for _, rule := range in.Mapping.Roles {
+			for _, slug := range rule.RoleSlugs {
+				b.fleetRoles[slug] = string(rule.Role)
+			}
+		}
+	}
 	for _, ip := range in.Snapshot.IPAddresses {
 		b.ips[ip.ID] = ip
 	}
@@ -253,6 +282,21 @@ func Build(in Input) *Plan {
 	b.propagate()
 	b.unwaited()
 	b.retained()
+	// Only records the plan still writes, or already wrote, are counted; a
+	// quarantined or unresolved one is reported by its own outcome.
+	written := func(c *Candidate) bool {
+		return c.Action == ActionCreate || c.Action == ActionUpdate || c.Action == ActionUnchanged
+	}
+	for c, slug := range b.functionUnset {
+		if written(c) {
+			b.plan.UnmappedRoles[slug]++
+		}
+	}
+	for c, why := range b.classUnset {
+		if written(c) && len(why.conflict) > 0 {
+			b.plan.ClassConflicts[c.Name] = why.conflict
+		}
+	}
 	return b.plan
 }
 
@@ -548,12 +592,43 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	if parts := b.parts[device.ID]; parts != nil && parts.macNote != "" {
 		note = strings.TrimPrefix(note+"; "+parts.macNote, "; ")
 	}
+	slug, mapped := b.function(device, &spec)
+	if !mapped {
+		why := "no function: the device has no NetBox role"
+		if slug != "" {
+			why = "no function: the mapping gives NetBox role " + strconv.Quote(slug) + " no Fleet function"
+		}
+		note = strings.TrimPrefix(note+"; "+why, "; ")
+	}
 	c := b.add(fleet.KindDevice, source, spec, ref, claimCandidate.Key())
+	if !mapped {
+		b.functionUnset[c] = slug
+	}
 	if note != "" && c.Action == ActionCreate {
 		c.Message = note
 	}
 	b.deviceByID[device.ID] = c
 	b.deviceTypeOf[c] = device.DeviceType.ID
+}
+
+// function writes the Fleet function the mapping gives the device's NetBox
+// role to Device.spec.function: NetBox records roles per device, as Fleet
+// records functions. A role the mapping does not list is never guessed: the
+// Device gets no function, and function returns the slug and false. With no
+// role mapping, nothing is written and function returns true.
+func (b *builder) function(device netbox.Device, spec *fleet.DeviceSpec) (string, bool) {
+	if b.fleetRoles == nil {
+		return "", true
+	}
+	slug := ""
+	if device.Role != nil {
+		slug = device.Role.Slug
+	}
+	if function, ok := b.fleetRoles[slug]; ok && slug != "" {
+		spec.Function = function
+		return slug, true
+	}
+	return slug, false
 }
 
 // reconcile compares candidates with existing records of the same name and

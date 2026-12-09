@@ -243,6 +243,28 @@ type RecordStatus struct {
 	Message string `json:"message,omitempty"`
 }
 
+// UnmappedRole is a NetBox device role the mapping gives no Fleet role.
+type UnmappedRole struct {
+	// RoleSlug is the NetBox role slug, empty for devices with no role.
+	// +optional
+	RoleSlug string `json:"roleSlug,omitempty"`
+	// Devices is the number of planned Devices with that role, which get no
+	// function.
+	Devices int32 `json:"devices"`
+}
+
+// ClassConflict is a DeviceType whose mapped devices map to different Fleet
+// functions, so it gets no class.
+type ClassConflict struct {
+	// DeviceType is the Fleet DeviceType name.
+	DeviceType string `json:"deviceType"`
+	// Functions are the Fleet functions its devices map to, sorted.
+	//
+	// +kubebuilder:validation:MaxItems=4
+	// +listType=atomic
+	Functions []string `json:"functions"`
+}
+
 // ObservationSummary describes the last complete NetBox read.
 type ObservationSummary struct {
 	// SnapshotDigest is the sha256 of the canonical, field-allowlisted records.
@@ -302,6 +324,32 @@ type NetBoxSourceStatus struct {
 	// RecordsTruncated is true when Records omits entries.
 	// +optional
 	RecordsTruncated bool `json:"recordsTruncated,omitempty"`
+
+	// UnmappedRoles counts, per NetBox role slug, the Devices this plan
+	// creates, updates or leaves unchanged without a function because the
+	// mapping's roles do not list that slug. A quarantined or unresolved
+	// Device is not counted. The empty slug counts devices with no role in
+	// NetBox. It is empty when the mapping has no roles. It is bounded.
+	//
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	UnmappedRoles []UnmappedRole `json:"unmappedRoles,omitempty"`
+
+	// ClassConflicts lists the DeviceTypes this plan creates, updates or
+	// leaves unchanged without a class because their mapped devices map to
+	// different Fleet functions. It is bounded; ClassConflictCount counts
+	// all.
+	//
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	ClassConflicts []ClassConflict `json:"classConflicts,omitempty"`
+
+	// ClassConflictCount counts the DeviceTypes with a class conflict,
+	// including any ClassConflicts omits.
+	// +optional
+	ClassConflictCount int32 `json:"classConflictCount,omitempty"`
 
 	// UndeliveredCableReferences counts the Cable endpoints in Fleet that name
 	// a component their Device does not have once this reconcile's writes
