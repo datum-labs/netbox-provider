@@ -175,6 +175,9 @@ spec:
     - name: Lifecycle
       type: string
       jsonPath: .spec.lifecycle
+    - name: Function
+      type: string
+      jsonPath: .spec.function
     - name: System UUID
       type: string
       priority: 1
@@ -194,6 +197,8 @@ spec:
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
+    selectableFields:
+    - jsonPath: .spec.function
     schema:
       openAPIV3Schema:
         type: object
@@ -262,6 +267,9 @@ spec:
                 type: string
                 enum: [Active, Decommissioning, Retired]
                 default: Active
+              function:
+                type: string
+                enum: [server, network, power, passive]
               deviceTypeRef:
                 type: object
                 required:
@@ -1370,6 +1378,21 @@ spec:
     storage: true
     subresources:
       status: {}
+    additionalPrinterColumns:
+    - name: Manufacturer
+      type: string
+      jsonPath: .spec.manufacturerRef.name
+    - name: Model
+      type: string
+      jsonPath: .spec.model
+    - name: Class
+      type: string
+      jsonPath: .spec.class
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    selectableFields:
+    - jsonPath: .spec.class
     schema:
       openAPIV3Schema:
         type: object
@@ -1408,6 +1431,9 @@ spec:
                 minLength: 1
                 maxLength: 253
                 pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+              class:
+                type: string
+                enum: [server, network, power, passive]
               modelShape:
                 type: object
                 properties:
