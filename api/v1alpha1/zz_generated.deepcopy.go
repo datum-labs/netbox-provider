@@ -19,6 +19,11 @@ func (in *BMCMapping) DeepCopyInto(out *BMCMapping) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.InterfaceNames != nil {
+		in, out := &in.InterfaceNames, &out.InterfaceNames
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.VRFIDs != nil {
 		in, out := &in.VRFIDs, &out.VRFIDs
 		*out = make([]int64, len(*in))

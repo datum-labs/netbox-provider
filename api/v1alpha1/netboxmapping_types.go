@@ -148,11 +148,13 @@ type RoleExclusion struct {
 	Reason string `json:"reason"`
 }
 
-// BMCMapping records BMC endpoints from NetBox's out-of-band IPs.
+// BMCMapping records BMC endpoints from the address NetBox records on a
+// device's BMC interface, or else from its out-of-band IP.
 type BMCMapping struct {
-	// RoleSlugs are the NetBox device roles whose out-of-band IP is a
-	// Redfish BMC, such as servers. Other devices' out-of-band IPs, for
-	// example a switch's management address, are never written as a BMC.
+	// RoleSlugs are the NetBox device roles whose BMC interface address or
+	// out-of-band IP is a Redfish BMC, such as servers. Other devices'
+	// out-of-band IPs, for example a switch's management address, are never
+	// written as a BMC.
 	//
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
@@ -161,7 +163,25 @@ type BMCMapping struct {
 	// +listType=set
 	RoleSlugs []string `json:"roleSlugs"`
 
-	// VRFIDs are NetBox VRFs whose out-of-band IPs may be used. An address in
+	// InterfaceNames are the exact NetBox interface names of a device's BMC
+	// port, for example IPMI1. The IPv4 address NetBox assigns to such an
+	// interface is the BMC address, ahead of the device's out-of-band IP. A
+	// LAG, bridge or virtual interface is never matched, and an address
+	// NetBox marks deprecated or reserved is not counted. A device with no
+	// such interface, or with no IPv4 address in use on it, uses its
+	// out-of-band IP. A device with more than one IPv4 address on these
+	// interfaces, or with one that is not usable, gets no BMC: the
+	// out-of-band IP is not used in its place. Unset uses only the
+	// out-of-band IP.
+	//
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=64
+	// +listType=set
+	// +optional
+	InterfaceNames []string `json:"interfaceNames,omitempty"`
+
+	// VRFIDs are NetBox VRFs whose BMC addresses may be used. An address in
 	// the global table (no VRF) is always usable; an address in any other VRF
 	// is never treated as global, and writes no BMC.
 	//
@@ -223,9 +243,10 @@ type NetBoxMappingSpec struct {
 	UntypedCableMedium CableMedium `json:"untypedCableMedium,omitempty"`
 
 	// BMC writes Device.spec.bmc.endpoint as https://<IPv4>:443 from the
-	// device's NetBox out-of-band IP, for Devices with a chassis serial whose
-	// role is listed. A device without a usable IPv4 out-of-band IP gets no
-	// BMC; the Device is still created. Unset writes no BMC.
+	// address on the device's NetBox BMC interface, or else from its
+	// out-of-band IP, for Devices with a chassis serial whose role is listed.
+	// A device without a usable IPv4 address gets no BMC; the Device is still
+	// created. Unset writes no BMC.
 	//
 	// +optional
 	BMC *BMCMapping `json:"bmc,omitempty"`

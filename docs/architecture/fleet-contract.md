@@ -36,8 +36,8 @@ and parts only: a breakout lane is not one, and a cable on it names its port
 and `breakoutLane` (see [Breakout lanes](design.md#breakout-lanes)). A Device carries the MACs NetBox
 records on its physical interfaces in `spec.interfaces[].macAddress`, as
 expected facts for discovery to compare. A Device in a role the mapping
-lists also gets `spec.bmc.endpoint` from NetBox's out-of-band IP. That copy
-is interim: Fleet assigns out-of-band BMC addresses to Networking/IPAM, and
+lists also gets `spec.bmc.endpoint` from the address on its NetBox BMC
+interface, or else from its out-of-band IP. That copy is interim: Fleet assigns out-of-band BMC addresses to Networking/IPAM, and
 datum-cloud/fleet#132 tracks replacing it with a reference to an IPAM-issued
 address.
 

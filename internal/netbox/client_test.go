@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -423,5 +424,65 @@ func TestInterfaceMACPrefersThePrimaryMACAddress(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSnapshotReadsAddressesOnlyOnNamedBMCInterfaces(t *testing.T) {
+	data, err := netboxtest.LoadFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := netboxtest.New(data)
+	defer server.Close()
+	// A BMC port on the device whose out-of-band IP is 9000, carrying that
+	// address and one more; an address on an interface nobody names; and a
+	// virtual machine interface's address whose interface ID is the same.
+	server.Add(netbox.CollectionInterfaces, map[string]any{"id": float64(2090), "device": map[string]any{"id": float64(1000)}, "name": "bmc0", "type": map[string]any{"value": "1000base-t"}})
+	server.Set(netbox.CollectionIPAddresses, 9000, "assigned_object_type", netbox.ObjectTypeInterface)
+	server.Set(netbox.CollectionIPAddresses, 9000, "assigned_object_id", float64(2090))
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9100), "address": "192.0.2.50/24", "status": map[string]any{"value": "deprecated", "label": "Deprecated"}, "assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2090), "dns_name": "must-not-be-retained.example.invalid"})
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9101), "address": "192.0.2.60/24", "assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2000)})
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9102), "address": "192.0.2.70/24", "assigned_object_type": "virtualization.vminterface", "assigned_object_id": float64(2090)})
+	client := newClient(t, server.Server, server.RootURL(), netbox.Limits{})
+	read := func(scope netbox.Scope) *netbox.Snapshot {
+		snapshot, err := client.Snapshot(context.Background(), scope, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := json.Marshal(snapshot)
+		for _, forbidden := range []string{"must-not-be-retained", "Deprecated"} {
+			if strings.Contains(string(encoded), forbidden) {
+				t.Errorf("snapshot retained non-allowlisted content %q of an interface address", forbidden)
+			}
+		}
+		return snapshot
+	}
+
+	// With no BMC interface named, the out-of-band records are retained
+	// exactly as before: no interface, no status, and the same digest as a
+	// NetBox that assigns the address to nothing.
+	unnamed := read(netbox.Scope{})
+	want := []netbox.IPAddress{{ID: 9000, Address: "192.0.2.10/24"}, {ID: 9002, Address: "192.0.2.12/24"}, {ID: 9007, Address: "2001:db8::7/64"}}
+	if !reflect.DeepEqual(unnamed.IPAddresses, want) {
+		t.Errorf("with no BMC interface named, addresses %+v", unnamed.IPAddresses)
+	}
+	server.Unset(netbox.CollectionIPAddresses, 9000, "assigned_object_type")
+	server.Unset(netbox.CollectionIPAddresses, 9000, "assigned_object_id")
+	if unassigned := read(netbox.Scope{}); unassigned.Digest() != unnamed.Digest() {
+		t.Error("an out-of-band IP's interface changed the digest of a source that names no BMC interface")
+	}
+	server.Set(netbox.CollectionIPAddresses, 9000, "assigned_object_type", netbox.ObjectTypeInterface)
+	server.Set(netbox.CollectionIPAddresses, 9000, "assigned_object_id", float64(2090))
+
+	// With it named: the shared record is kept once, with its interface;
+	// the other interface's and the virtual machine's are not read.
+	named := read(netbox.Scope{BMCInterfaceNames: []string{"bmc0"}})
+	want = []netbox.IPAddress{
+		{ID: 9000, Address: "192.0.2.10/24", AssignedObjectType: netbox.ObjectTypeInterface, AssignedObjectID: 2090, Status: &netbox.Choice{Value: "active"}},
+		{ID: 9002, Address: "192.0.2.12/24"}, {ID: 9007, Address: "2001:db8::7/64"},
+		{ID: 9100, Address: "192.0.2.50/24", AssignedObjectType: netbox.ObjectTypeInterface, AssignedObjectID: 2090, Status: &netbox.Choice{Value: "deprecated"}},
+	}
+	if !reflect.DeepEqual(named.IPAddresses, want) {
+		t.Errorf("with the BMC interface named, addresses %+v", named.IPAddresses)
 	}
 }
