@@ -97,6 +97,7 @@ The reviewed interpretation of a source. Nothing is imported without it.
 | `untypedCableMedium` | The medium of data cables with no NetBox cable type. Unset leaves them `Unresolved`. |
 | `bmc.roleSlugs` | NetBox device roles whose out-of-band IP is a Redfish BMC. Devices with a chassis serial in these roles get `spec.bmc.endpoint`. Unset writes no BMC. |
 | `bmc.vrfIDs` | NetBox VRFs whose out-of-band IPs may be used. The global table is always usable; any other VRF is not. |
+| `roles[]` | `{roleSlugs, role}`: the Fleet `Device.spec.function` (`server`, `network`, `power` or `passive`) for devices in these NetBox roles; a DeviceType's `spec.class` follows when its devices agree. A slug may appear in one rule only. Unset writes neither. See [Device functions and classes](#device-functions-and-classes). |
 | `exclusions[]` | Role-slug exclusions with a reason, for example hosted VMs recorded in DCIM. Exclusions win over device decisions. |
 
 CEL enforces the combinations: excluded devices need a reason; physical devices
@@ -186,6 +187,7 @@ a terminal error.
 | power feed | `PowerFeed` | `facilityRef` from its power panel's mapped location or site; `rackRef` when NetBox names a rack; supply type, voltage, current and phase; one `output` power outlet termination. A planned feed is excluded. The panel is not written: it has no Fleet kind, and an external reference would be a source field. |
 | cable | `Cable` | One lane between two planned endpoints: a component of a created Device or a feed output. An end on a breakout lane names the lane's port with `breakoutLane` set; see [Breakout lanes](#breakout-lanes). An endpoint on a device without a created Device, outside the scope, logical, or a circuit leaves the cable `Unresolved`. Power cables must join an outlet and an inlet and console cables two console components; their medium follows. Data cables take the reviewed medium of their NetBox type. Planned cables are excluded; cables with several terminations per side and multi-position endpoints are not imported, because cable lanes are never inferred. |
 | out-of-band IP | `Device.spec.bmc.endpoint` | **Interim.** Fleet's design assigns out-of-band BMC addresses to Networking/IPAM; datum-cloud/fleet#132 tracks replacing this copied endpoint with a reference to an IPAM-issued address, and datum-cloud/fleet#130 tracks discovering hardware details from the BMC. Only for roles listed in `bmc.roleSlugs` and Devices with a chassis serial, never on an unidentified Device. The address comes from the `ipam/ip-addresses` record, read for its VRF: an address in a VRF the mapping does not list in `bmc.vrfIDs` is never treated as global. Written as `https://<IPv4>:443`, the literal form Fleet's Redfish executor accepts, with NetBox's prefix length dropped. IPv6, `0.0.0.0/8`, `240.0.0.0/4` (including `255.255.255.255`), loopback, link-local and multicast addresses write no BMC, and the Device is still created with the reason in its plan message. A Device whose endpoint matches another Device's, planned or existing from any writer, is `Quarantined/BMCEndpointCollision`, naming both. Endpoints are compared by host and port, with the scheme's default port filled in, IP literals canonicalized (including IPv4-mapped IPv6) and the path ignored. A hostname endpoint on another writer's Device is compared only with the same hostname, never resolved: the planner is a pure function, DNS answers vary between resolvers and over time, and a lookup would make the plan neither reproducible nor authoritative. Quarantining every Device whenever any other writer recorded a hostname would block the namespace's BMC imports on records unrelated to them. This controller itself writes only IP literals. A switch's or PDU's management address is not a BMC, so roles are listed explicitly. |
+| device role | `Device.spec.function`; `DeviceType.spec.class` | Only through `roles[]`. Each device's NetBox role sets its own Device's function. A DeviceType gets a class only when every mapped device of the type maps to the same function. Neither is ever guessed from the name, the model or a BMC. See [Device functions and classes](#device-functions-and-classes). |
 | device type | `identity.model`, `manufacturer`, `modelShape` | A device without a model is `Unresolved`; Fleet requires one. |
 | serial | depends on `serialMeaning` | `Chassis` with a value: `identity.serial` and `expectedIdentity.serial`. `Unknown`, or `Chassis` with an empty serial: no serial is written, and the Device carries Fleet's `identity.unidentified: true` with a fixed reason. `ProviderHostID`: the DeviceClaim is created and the Device is `Unresolved/IdentityUnavailable`. Identity is never invented. |
 | record identity | labels `netbox.miloapis.com/{source,type,id}` | Correlation is this controller's metadata, not a Fleet field. See [how it uses Fleet](fleet-contract.md#correlation-is-this-controllers-metadata). |
@@ -225,6 +227,27 @@ Circuits, power panels, operational Sites, service associations and
 `reportedPlacement` are **not imported**. Fleet's earlier offline importer
 (`hack/netbox_inventory.py`, removed by datum-cloud/fleet#106) is the reference
 for component IDs, internal mappings and cable endpoints.
+
+### Device functions and classes
+
+Fleet (datum-cloud/fleet#425) records what a box is deployed as on the Device, `spec.function`, and what kind of hardware a model is on the DeviceType, `spec.class`. A Device's effective function is its function, else its type's class. NetBox records roles per device, as site-defined slugs, so the mapping lists which slugs mean which Fleet function. With `roles[]` set:
+
+- a device in a listed role gets that function on its Device;
+- a device in any other role, or with no role, gets none. Its plan message says why, and `status.unmappedRoles` counts such Devices by NetBox slug (the empty slug is "no role in NetBox"), most first, so a reviewer can add the rule;
+- a DeviceType gets a class only when every mapped device of the type (those the mapping classifies `Physical` and no exclusion removes) maps to the same function. A device in an unlisted role leaves the type without a class. Devices of one type deployed with different functions leave it without one too: its plan message names the functions, and `status.classConflicts` lists it, bounded, with `status.classConflictCount` counting all. Each Device keeps its own function either way;
+- only records planned as Create, Update or Unchanged are counted; a quarantined or unresolved one is reported by its own outcome;
+- changing a rule, or a device's role in NetBox, is an ordinary update of the records this controller applied. A record another writer owns is never touched.
+
+With `roles[]` unset nothing is written or counted, as with `bmc`. Set it only once the Fleet project serves `Device.spec.function` and `DeviceType.spec.class`: an older Fleet prunes the unknown fields, so every reconcile would plan those records as Updates and re-apply them.
+
+The staging NetBox roles would map as follows:
+
+| NetBox role slugs | Fleet function |
+| --- | --- |
+| `compute`, `gpu-compute` | `server` |
+| `leaf-switch`, `oob-switch`, `router`, `console-server` | `network` |
+| `pdu` | `power` |
+| `patch-panel`, `cable-manager` | `passive` |
 
 ### Component IDs
 

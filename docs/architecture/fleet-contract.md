@@ -39,7 +39,10 @@ expected facts for discovery to compare. A Device in a role the mapping
 lists also gets `spec.bmc.endpoint` from NetBox's out-of-band IP. That copy
 is interim: Fleet assigns out-of-band BMC addresses to Networking/IPAM, and
 datum-cloud/fleet#132 tracks replacing it with a reference to an IPAM-issued
-address.
+address. A Device in a NetBox role the mapping's `roles[]` lists gets
+`spec.function`; a DeviceType gets `spec.class` only when every mapped device
+of that type maps to the same function (see
+[Device functions and classes](design.md#device-functions-and-classes)).
 
 Every write is a server-side apply as field manager `netbox-provider`, never
 forced, holding only those fields and this controller's labels and

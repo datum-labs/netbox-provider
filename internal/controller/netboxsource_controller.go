@@ -1015,6 +1015,13 @@ func logPlan(logger logr.Logger, p *plan.Plan) {
 	for _, rec := range append(append([]plan.Record{}, p.Records...), p.Retained...) {
 		logger.Info("planned record", "source", rec.Source, "action", rec.State, "reason", rec.Reason, "message", truncate(rec.Message, 256))
 	}
+	for _, role := range unmappedRoles(p.UnmappedRoles) {
+		logger.Info("unmapped device role", "roleSlug", role.RoleSlug, "devices", role.Devices)
+	}
+	conflicts, _ := classConflicts(p.ClassConflicts)
+	for _, c := range conflicts {
+		logger.Info("device type class conflict", "deviceType", c.DeviceType, "functions", c.Functions)
+	}
 }
 
 // summarize writes plan counts and the bounded record list to status.
@@ -1080,6 +1087,45 @@ func (r *NetBoxSourceReconciler) summarize(source *netboxv1alpha1.NetBoxSource, 
 	}
 	source.Status.Plan = summary
 	source.Status.Records = rows
+	source.Status.UnmappedRoles = unmappedRoles(p.UnmappedRoles)
+	source.Status.ClassConflicts, source.Status.ClassConflictCount = classConflicts(p.ClassConflicts)
+}
+
+// maxUnmappedRoles bounds status.unmappedRoles.
+const maxUnmappedRoles = 64
+
+// unmappedRoles lists the NetBox roles the mapping gives no Fleet role, most
+// Devices first.
+func unmappedRoles(counts map[string]int) []netboxv1alpha1.UnmappedRole {
+	var out []netboxv1alpha1.UnmappedRole
+	for slug, n := range counts {
+		out = append(out, netboxv1alpha1.UnmappedRole{RoleSlug: slug, Devices: int32(n)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Devices != out[j].Devices {
+			return out[i].Devices > out[j].Devices
+		}
+		return out[i].RoleSlug < out[j].RoleSlug
+	})
+	if len(out) > maxUnmappedRoles {
+		out = out[:maxUnmappedRoles]
+	}
+	return out
+}
+
+// classConflicts lists the DeviceTypes whose devices map to different
+// functions, by name, bounded by maxUnmappedRoles, with the full count.
+func classConflicts(conflicts map[string][]string) ([]netboxv1alpha1.ClassConflict, int32) {
+	var out []netboxv1alpha1.ClassConflict
+	for name, functions := range conflicts {
+		out = append(out, netboxv1alpha1.ClassConflict{DeviceType: name, Functions: functions})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DeviceType < out[j].DeviceType })
+	n := int32(len(out))
+	if len(out) > maxUnmappedRoles {
+		out = out[:maxUnmappedRoles]
+	}
+	return out, n
 }
 
 func (r *NetBoxSourceReconciler) updateStatus(ctx context.Context, source *netboxv1alpha1.NetBoxSource) error {

@@ -249,6 +249,50 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
+              roles:
+                description: |-
+                  Roles maps NetBox device roles to Fleet's Device.spec.function, per
+                  device as NetBox records them. A device whose NetBox role is not listed,
+                  or that has none, gets no function and is counted in
+                  status.unmappedRoles. A DeviceType gets spec.class only when every
+                  mapped device of that type maps to the same function; devices of one
+                  type deployed with different functions leave it without one, listed in
+                  status.classConflicts. Nothing is ever guessed. Unset writes neither.
+                  Fleet must serve Device.spec.function and DeviceType.spec.class before
+                  this is set.
+                items:
+                  description: |-
+                    RoleMapping gives the Fleet function of every device whose NetBox role has
+                    one of the slugs.
+                  properties:
+                    role:
+                      description: Role is the Fleet function those devices get.
+                      enum:
+                      - server
+                      - network
+                      - power
+                      - passive
+                      type: string
+                    roleSlugs:
+                      description: RoleSlugs are NetBox device role slugs.
+                      items:
+                        maxLength: 100
+                        minLength: 1
+                        type: string
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                  required:
+                  - role
+                  - roleSlugs
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-validations:
+                - message: a NetBox role slug may map to one Fleet role only
+                  rule: self.all(a, self.all(b, a == b || !a.roleSlugs.exists(s, s
+                    in b.roleSlugs)))
               untypedCableMedium:
                 description: |-
                   UntypedCableMedium is the medium of data cables that have no NetBox
@@ -487,6 +531,41 @@ spec:
           status:
             description: NetBoxSourceStatus is the observed state of a NetBoxSource.
             properties:
+              classConflictCount:
+                description: |-
+                  ClassConflictCount counts the DeviceTypes with a class conflict,
+                  including any ClassConflicts omits.
+                format: int32
+                type: integer
+              classConflicts:
+                description: |-
+                  ClassConflicts lists the DeviceTypes this plan creates, updates or
+                  leaves unchanged without a class because their mapped devices map to
+                  different Fleet functions. It is bounded; ClassConflictCount counts
+                  all.
+                items:
+                  description: |-
+                    ClassConflict is a DeviceType whose mapped devices map to different Fleet
+                    functions, so it gets no class.
+                  properties:
+                    deviceType:
+                      description: DeviceType is the Fleet DeviceType name.
+                      type: string
+                    functions:
+                      description: Functions are the Fleet functions its devices map
+                        to, sorted.
+                      items:
+                        type: string
+                      maxItems: 4
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - deviceType
+                  - functions
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: |-
                   Conditions: ConfigurationResolved, SourceObserved, FleetObserved,
@@ -770,6 +849,33 @@ spec:
                   The CableReferencesDelivered condition names the first few.
                 format: int32
                 type: integer
+              unmappedRoles:
+                description: |-
+                  UnmappedRoles counts, per NetBox role slug, the Devices this plan
+                  creates, updates or leaves unchanged without a function because the
+                  mapping's roles do not list that slug. A quarantined or unresolved
+                  Device is not counted. The empty slug counts devices with no role in
+                  NetBox. It is empty when the mapping has no roles. It is bounded.
+                items:
+                  description: UnmappedRole is a NetBox device role the mapping gives
+                    no Fleet role.
+                  properties:
+                    devices:
+                      description: |-
+                        Devices is the number of planned Devices with that role, which get no
+                        function.
+                      format: int32
+                      type: integer
+                    roleSlug:
+                      description: RoleSlug is the NetBox role slug, empty for devices
+                        with no role.
+                      type: string
+                  required:
+                  - devices
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         type: object
     served: true

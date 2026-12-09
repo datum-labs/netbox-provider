@@ -148,6 +148,34 @@ type RoleExclusion struct {
 	Reason string `json:"reason"`
 }
 
+// FleetDeviceRole is a Fleet Device function (Device.spec.function), which
+// is also the value of DeviceType.spec.class.
+// +kubebuilder:validation:Enum=server;network;power;passive
+type FleetDeviceRole string
+
+const (
+	FleetDeviceRoleServer  FleetDeviceRole = "server"
+	FleetDeviceRoleNetwork FleetDeviceRole = "network"
+	FleetDeviceRolePower   FleetDeviceRole = "power"
+	FleetDeviceRolePassive FleetDeviceRole = "passive"
+)
+
+// RoleMapping gives the Fleet function of every device whose NetBox role has
+// one of the slugs.
+type RoleMapping struct {
+	// RoleSlugs are NetBox device role slugs.
+	//
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=100
+	// +listType=set
+	RoleSlugs []string `json:"roleSlugs"`
+
+	// Role is the Fleet function those devices get.
+	Role FleetDeviceRole `json:"role"`
+}
+
 // BMCMapping records BMC endpoints from NetBox's out-of-band IPs.
 type BMCMapping struct {
 	// RoleSlugs are the NetBox device roles whose out-of-band IP is a
@@ -221,6 +249,21 @@ type NetBoxMappingSpec struct {
 	//
 	// +optional
 	UntypedCableMedium CableMedium `json:"untypedCableMedium,omitempty"`
+
+	// Roles maps NetBox device roles to Fleet's Device.spec.function, per
+	// device as NetBox records them. A device whose NetBox role is not listed,
+	// or that has none, gets no function and is counted in
+	// status.unmappedRoles. A DeviceType gets spec.class only when every
+	// mapped device of that type maps to the same function; devices of one
+	// type deployed with different functions leave it without one, listed in
+	// status.classConflicts. Nothing is ever guessed. Unset writes neither.
+	// Fleet must serve Device.spec.function and DeviceType.spec.class before
+	// this is set.
+	//
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.all(b, a == b || !a.roleSlugs.exists(s, s in b.roleSlugs)))",message="a NetBox role slug may map to one Fleet role only"
+	// +optional
+	Roles []RoleMapping `json:"roles,omitempty"`
 
 	// BMC writes Device.spec.bmc.endpoint as https://<IPv4>:443 from the
 	// device's NetBox out-of-band IP, for Devices with a chassis serial whose
