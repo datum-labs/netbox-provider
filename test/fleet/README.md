@@ -9,9 +9,9 @@ the owner of the schema.
 | --- | --- |
 | Source repository | `datum-cloud/fleet` |
 | Source | `feat/manual-inventory-records` with datum-cloud/fleet#106, #107 (hardware catalog), #110 (unidentified-device marker), #134 (importer role), and the Device lifecycle, template chassis face and DeviceType faceplate layout fields, the physical inventory backport from datum-cloud/fleet#302, the Cable end `breakoutLane` from datum-cloud/fleet#373, the Device `role` from datum-cloud/fleet#408, and its replacement by `DeviceType.spec.class` and `Device.spec.function` from datum-cloud/fleet#425 (unmerged; the branch is `kevwilliams/w1-devicetype-role`, based on `feat/manual-inventory-records`) |
-| Branch head when vendored | `e140a679ae2ce29266ae71256f61d6a9f26e44fd` (`kevwilliams/w1-devicetype-role`, datum-cloud/fleet#425) |
-| Last commit touching the file | `e140a679ae2ce29266ae71256f61d6a9f26e44fd` |
-| sha256 | `86d6c4bd95a4a249c1e4653fe89dbea379f681bf54fe883f623a484deade7237` |
+| Branch head when vendored | `85fd865ae366f8395f3ab06a8d194289b764786c` (`kevwilliams/w1-devicetype-role`, datum-cloud/fleet#425, rebased onto the rewritten `feat/manual-inventory-records`) |
+| Last commit touching the file | `85fd865ae366f8395f3ab06a8d194289b764786c` |
+| sha256 | `67de5185a616b6cbf21d34b36d53e163a0bb6edb1449747baf915ec10e214515` |
 
 Fleet's Device CRD enables the status subresource but declares `status` as an
 empty object, which prunes every status field. The envtest suite reads this file
@@ -36,7 +36,7 @@ On December 3, 2026 the provider's configured project route returned Milo versio
 
 The [offline publisher](backport/publish.go) checks both input files before use:
 
-- `datum-cloud/fleet` `385a30dd385f383c239d59f67b9f9532e40712c8`, `config/components/inventory/crds/fleet.datumapis.com.yaml`, SHA-256 `1773a866539ef2f024ba194c73efb5f1728e31b8ad4fe2ff99393c1fd4c32156`. It was the vendored fixture above until the class and function were vendored, which add only `DeviceType.spec.class` with DeviceType's printer columns and selectable field, and `Device.spec.function` with its printer column and selectable field. Compared with the earlier reference from `a164acca13a4c27ebf496b662ff92f6c794f1685`, only the Cable component differs: a Cable end gains `breakoutLane` and the rule that two ends on one port name different lanes. Device, PowerFeed and the five metadata components are unchanged.
+- `datum-cloud/fleet` `385a30dd385f383c239d59f67b9f9532e40712c8`, `config/components/inventory/crds/fleet.datumapis.com.yaml`, SHA-256 `1773a866539ef2f024ba194c73efb5f1728e31b8ad4fe2ff99393c1fd4c32156`. It was the vendored fixture above until the class and function were vendored. The current fixture adds `DeviceType.spec.class` with DeviceType's printer columns and selectable field, `Device.spec.function` with its printer column and selectable field, their descriptions, and the rewritten base's stricter `bmc.endpoint` rule (an https host and optional port only). Compared with the earlier reference from `a164acca13a4c27ebf496b662ff92f6c794f1685`, only the Cable component differs: a Cable end gains `breakoutLane` and the rule that two ends on one port name different lanes. Device, PowerFeed and the five metadata components are unchanged.
 - `datum-cloud/infra` commit `79b1007670e531fa7fb581fdacef6ca772de5c04`, `apps/fleet-system/staging/device-uuid-transition.patch.yaml`, SHA-256 `6a6edbb624e83f1fd6f961d7071dbc579e8484efa9ab6ab06a365c3e952c7dd6`. Its guarded JSON patch matches the Device patch in `reconciliations.yaml`; the other target patches do not modify the selected CRDs.
 - At the Milo revision above, `cmd/milo/apiserver/{config,server}.go` wires the upstream apiextensions server. Its `go.mod` pins apiextensions/apiserver and apimachinery `v0.37.3` and kube-openapi `v0.0.0-20260721132016-d427ff9ee9ad`. Upstream's OpenAPI v3 controller calls `BuildOpenAPIV3` with selectable fields enabled and merges the results. The same code supplies the five metadata schemas; none are copied from discovery.
 

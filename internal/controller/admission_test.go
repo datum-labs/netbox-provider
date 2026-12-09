@@ -28,7 +28,7 @@ import (
 
 // vendoredFleetCRDDigest is recorded in test/fleet/README.md with its source
 // commit. Re-vendoring must update both.
-const vendoredFleetCRDDigest = "86d6c4bd95a4a249c1e4653fe89dbea379f681bf54fe883f623a484deade7237"
+const vendoredFleetCRDDigest = "67de5185a616b6cbf21d34b36d53e163a0bb6edb1449747baf915ec10e214515"
 
 var _ = Describe("Fleet admission of generated records", func() {
 	It("uses the recorded vendored Fleet CRD", func() {

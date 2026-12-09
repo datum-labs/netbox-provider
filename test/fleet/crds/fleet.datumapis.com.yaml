@@ -270,6 +270,12 @@ spec:
               function:
                 type: string
                 enum: [server, network, power, passive]
+                description: >-
+                  What this box is deployed as. Unset means the device is deployed as its
+                  DeviceType's class. Set it only when this box is used differently from its
+                  model. A Device with neither a function nor a DeviceType with a class has no
+                  function, and consumers such as the registration picker treat it as not
+                  offerable.
               deviceTypeRef:
                 type: object
                 required:
@@ -395,9 +401,8 @@ spec:
                     type: string
                     maxLength: 2048
                     x-kubernetes-validations:
-                    - rule: isURL(self) && url(self).getScheme() == 'https' && !self.contains('@') && url(self).getHostname()
-                        != ''
-                      message: bmc.endpoint must be an https URL without credentials
+                    - rule: isURL(self) && self.matches('^https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?/?$') && url(self).getHostname() != ''
+                      message: bmc.endpoint must be an https host and optional port, with no credentials, path, query, or fragment
               interfaces:
                 type: array
                 maxItems: 32
@@ -1434,6 +1439,10 @@ spec:
               class:
                 type: string
                 enum: [server, network, power, passive]
+                description: >-
+                  What kind of hardware this model is. It is the default function of every
+                  Device of this model that sets no spec.function; read a Device's effective
+                  function, never the class alone.
               modelShape:
                 type: object
                 properties:
