@@ -431,7 +431,7 @@ func (b *builder) frontPortMappings(device int64, p *deviceParts, record netbox.
 }
 
 // bmcPort is the port of every BMC endpoint written from NetBox. NetBox
-// records an out-of-band address but no port; Redfish is served over HTTPS
+// records a BMC address but no port; Redfish is served over HTTPS
 // on 443, and Fleet's Redfish executor requires the port to be explicit.
 const bmcPort = "443"
 
@@ -441,39 +441,67 @@ const bmcPort = "443"
 // multicast addresses are rejected as well.
 var reservedIPv4 = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("240.0.0.0/4")}
 
-// bmcEndpoint returns https://<IPv4>:443 from a device's NetBox out-of-band
-// IP, or why there is none. Fleet's Redfish executor accepts only a literal
-// IPv4 endpoint, so an IPv6 address is not written. An address in a VRF the
-// mapping does not allow is never treated as global.
-func bmcEndpoint(device netbox.Device, ips map[int64]netbox.IPAddress, vrfs map[int64]bool) (string, string) {
+// bmcEndpoint returns https://<IPv4>:443 for a device, or why there is none.
+// The address is the one IPv4 address NetBox records on the device's BMC
+// interfaces, onInterfaces, when there is one. A device with none there uses
+// its out-of-band IP. More than one IPv4 address on the BMC interfaces is
+// ambiguous, and an unusable one is a NetBox error to correct: neither falls
+// back to the out-of-band IP, which would hide it. Fleet's Redfish executor
+// accepts only a literal IPv4 endpoint, so an IPv6 address is not written.
+// An address in a VRF the mapping does not allow is never treated as global.
+func bmcEndpoint(device netbox.Device, onInterfaces []netbox.IPAddress, ips map[int64]netbox.IPAddress, vrfs map[int64]bool) (string, string) {
+	var onInterface []netbox.IPAddress
+	for _, ip := range onInterfaces {
+		if addr, ok := parseAddress(ip.Address); ok && addr.Is4() {
+			onInterface = append(onInterface, ip)
+		}
+	}
+	switch {
+	case len(onInterface) > 1:
+		return "", fmt.Sprintf("NetBox records %d IPv4 addresses on the BMC interface; exactly one is needed", len(onInterface))
+	case len(onInterface) == 1:
+		return usableEndpoint(onInterface[0], "the BMC interface's address", vrfs)
+	}
 	if device.OOBIP == nil || device.OOBIP.ID == 0 {
-		return "", "NetBox records no out-of-band IP"
+		return "", "NetBox records no IPv4 address on a BMC interface and no out-of-band IP"
 	}
 	ip, ok := ips[device.OOBIP.ID]
 	if !ok {
 		return "", "the out-of-band IP record is not in the snapshot"
 	}
+	return usableEndpoint(ip, "the out-of-band IP", vrfs)
+}
+
+// parseAddress reads a NetBox address, with or without its prefix length.
+func parseAddress(address string) (netip.Addr, bool) {
+	if prefix, err := netip.ParsePrefix(address); err == nil {
+		return prefix.Addr().Unmap(), true
+	}
+	if addr, err := netip.ParseAddr(address); err == nil {
+		return addr.Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+// usableEndpoint returns the endpoint for one address record, or why it
+// cannot be a BMC address. what names the record in that reason.
+func usableEndpoint(ip netbox.IPAddress, what string, vrfs map[int64]bool) (string, string) {
 	if ip.VRF != nil && !vrfs[ip.VRF.ID] {
-		return "", fmt.Sprintf("the out-of-band IP is in NetBox VRF %d, which the mapping does not allow; it is never treated as global", ip.VRF.ID)
+		return "", fmt.Sprintf("%s is in NetBox VRF %d, which the mapping does not allow; it is never treated as global", what, ip.VRF.ID)
 	}
-	var addr netip.Addr
-	if prefix, err := netip.ParsePrefix(ip.Address); err == nil {
-		addr = prefix.Addr()
-	} else if a, err := netip.ParseAddr(ip.Address); err == nil {
-		addr = a
-	} else {
-		return "", "the out-of-band IP is not an IP address"
+	addr, ok := parseAddress(ip.Address)
+	if !ok {
+		return "", what + " is not an IP address"
 	}
-	addr = addr.Unmap()
 	if !addr.Is4() {
-		return "", "the out-of-band IP is IPv6; Fleet's Redfish executor accepts only IPv4"
+		return "", what + " is IPv6; Fleet's Redfish executor accepts only IPv4"
 	}
 	if addr.IsLoopback() || addr.IsMulticast() || addr.IsLinkLocalUnicast() {
-		return "", "the out-of-band IP is not a usable unicast address"
+		return "", what + " is not a usable unicast address"
 	}
 	for _, reserved := range reservedIPv4 {
 		if reserved.Contains(addr) {
-			return "", "the out-of-band IP is in reserved range " + reserved.String()
+			return "", what + " is in reserved range " + reserved.String()
 		}
 	}
 	return "https://" + net.JoinHostPort(addr.String(), bmcPort), ""

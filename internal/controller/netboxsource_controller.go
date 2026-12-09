@@ -228,6 +228,9 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		return ctrl.Result{}, reconcile.TerminalError(err)
 	}
 	scope := netbox.Scope{SiteIDs: source.Spec.Scope.SiteIDs}
+	if mapping.Spec.BMC != nil {
+		scope.BMCInterfaceNames = mapping.Spec.BMC.InterfaceNames
+	}
 	if r.PhysicalSourceID != "" && r.PhysicalSourceID == source.Spec.SourceID {
 		scope.PhysicalProfile = true
 		scope.SchemaSHA256 = r.PhysicalSchemaSHA256

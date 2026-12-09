@@ -327,7 +327,7 @@ func TestBMCEndpoint(t *testing.T) {
 			vrfs[v] = true
 		}
 		ips := map[int64]netbox.IPAddress{1: {ID: 1, Address: address, VRF: vrf}}
-		return plan.BMCEndpoint(netbox.Device{OOBIP: &netbox.IPAddressRef{ID: 1, Address: address}}, ips, vrfs)
+		return plan.BMCEndpoint(netbox.Device{OOBIP: &netbox.IPAddressRef{ID: 1, Address: address}}, nil, ips, vrfs)
 	}
 	for address, want := range map[string]string{
 		"192.0.2.10/24":         "https://192.0.2.10:443",
@@ -356,10 +356,10 @@ func TestBMCEndpoint(t *testing.T) {
 	if got, _ := endpoint("192.0.2.10/24", &netbox.Ref{ID: 5}, 5); got != "https://192.0.2.10:443" {
 		t.Errorf("an allowed VRF: %q", got)
 	}
-	if got, problem := plan.BMCEndpoint(netbox.Device{}, nil, nil); got != "" || problem == "" {
+	if got, problem := plan.BMCEndpoint(netbox.Device{}, nil, nil, nil); got != "" || problem == "" {
 		t.Errorf("no out-of-band IP: %q %q", got, problem)
 	}
-	if got, problem := plan.BMCEndpoint(netbox.Device{OOBIP: &netbox.IPAddressRef{ID: 2, Address: "192.0.2.10/24"}}, nil, nil); got != "" || !strings.Contains(problem, "not in the snapshot") {
+	if got, problem := plan.BMCEndpoint(netbox.Device{OOBIP: &netbox.IPAddressRef{ID: 2, Address: "192.0.2.10/24"}}, nil, nil, nil); got != "" || !strings.Contains(problem, "not in the snapshot") {
 		t.Errorf("the nested address is never used without its record: %q %q", got, problem)
 	}
 }
@@ -545,5 +545,123 @@ func TestBMCCollisionsCompareNormalizedEndpoints(t *testing.T) {
 		if got := c.Reason == plan.ReasonBMCCollision; got != collides {
 			t.Errorf("%q: collision %v, want %v (%+v)", endpoint, got, collides, c)
 		}
+	}
+}
+
+// onBMCInterface adds an interface named name to device 1000, and one address
+// record on it per address.
+func onBMCInterface(in plan.Input, name string, addresses ...string) {
+	const interfaceID = 2090
+	in.Snapshot.Components[netbox.CollectionInterfaces] = append(in.Snapshot.Components[netbox.CollectionInterfaces],
+		netbox.Component{ID: interfaceID, Device: &netbox.Ref{ID: 1000}, Name: name, Type: &netbox.Choice{Value: "1000base-t"}})
+	for i, address := range addresses {
+		in.Snapshot.IPAddresses = append(in.Snapshot.IPAddresses, netbox.IPAddress{
+			ID: int64(9100 + i), Address: address, AssignedObjectType: netbox.ObjectTypeInterface, AssignedObjectID: interfaceID,
+		})
+	}
+}
+
+func TestBMCInterfaceAddressIsUsedBeforeTheOutOfBandIP(t *testing.T) {
+	endpoint := func(in plan.Input) (any, string) {
+		c := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
+		if c.Action != plan.ActionCreate {
+			t.Fatalf("the Device is still created: %+v", c)
+		}
+		if field(t, c, "bmc") == nil {
+			return nil, c.Message
+		}
+		return field(t, c, "bmc", "endpoint"), c.Message
+	}
+	const outOfBand, onInterface = "https://192.0.2.10:443", "https://192.0.2.50:443"
+
+	// The mapping names the interface: its address is the BMC.
+	in := input(t)
+	in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+	onBMCInterface(in, "bmc0", "192.0.2.50/24")
+	if got, message := endpoint(in); got != onInterface || message != "" {
+		t.Fatalf("endpoint %v message %q", got, message)
+	}
+
+	// An IPv6 address beside it does not make the interface ambiguous.
+	in = input(t)
+	in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+	onBMCInterface(in, "bmc0", "2001:db8::50/64", "192.0.2.50/24")
+	if got, _ := endpoint(in); got != onInterface {
+		t.Fatalf("endpoint %v with an IPv6 address on the interface", got)
+	}
+
+	// The out-of-band IP is used when the mapping names no interface, when
+	// the device has no interface of that name, and when the interface has
+	// no IPv4 address.
+	for name, arrange := range map[string]func(plan.Input){
+		"mapping names no interface": func(in plan.Input) { onBMCInterface(in, "bmc0", "192.0.2.50/24") },
+		"no interface of that name": func(in plan.Input) {
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			onBMCInterface(in, "bmc1", "192.0.2.50/24")
+		},
+		"names are compared exactly": func(in plan.Input) {
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			onBMCInterface(in, "BMC0", "192.0.2.50/24")
+		},
+		"interface without an address": func(in plan.Input) {
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			onBMCInterface(in, "bmc0")
+		},
+		"interface with only IPv6": func(in plan.Input) {
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			onBMCInterface(in, "bmc0", "2001:db8::50/64")
+		},
+	} {
+		in := input(t)
+		arrange(in)
+		if got, message := endpoint(in); got != outOfBand || message != "" {
+			t.Errorf("%s: endpoint %v message %q, want the out-of-band IP", name, got, message)
+		}
+	}
+
+	// A BMC interface address that cannot be used is reported. The
+	// out-of-band IP does not stand in for it.
+	for name, c := range map[string]struct {
+		arrange func(plan.Input)
+		want    string
+	}{
+		"two IPv4 addresses": {func(in plan.Input) { onBMCInterface(in, "bmc0", "192.0.2.50/24", "192.0.2.51/24") }, "2 IPv4 addresses"},
+		"reserved address":   {func(in plan.Input) { onBMCInterface(in, "bmc0", "127.0.0.1/8") }, "BMC interface's address"},
+		"address in a VRF": {func(in plan.Input) {
+			onBMCInterface(in, "bmc0", "192.0.2.50/24")
+			in.Snapshot.IPAddresses[len(in.Snapshot.IPAddresses)-1].VRF = &netbox.Ref{ID: 5}
+		}, "VRF 5"},
+	} {
+		in := input(t)
+		in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+		c.arrange(in)
+		if got, message := endpoint(in); got != nil || !strings.Contains(message, c.want) {
+			t.Errorf("%s: endpoint %v message %q", name, got, message)
+		}
+	}
+
+	// An address on an interface of another device is not this device's.
+	in = input(t)
+	in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+	onBMCInterface(in, "bmc0", "192.0.2.50/24")
+	interfaces := in.Snapshot.Components[netbox.CollectionInterfaces]
+	interfaces[len(interfaces)-1].Device = &netbox.Ref{ID: 1007}
+	if got, _ := endpoint(in); got != outOfBand {
+		t.Fatalf("endpoint %v from another device's interface", got)
+	}
+
+	// A device with a BMC interface address and no out-of-band IP gets it.
+	in = input(t)
+	in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+	onBMCInterface(in, "bmc0", "192.0.2.50/24")
+	device(in, 1000).OOBIP = nil
+	if got, _ := endpoint(in); got != onInterface {
+		t.Fatalf("endpoint %v without an out-of-band IP", got)
+	}
+	in = input(t)
+	in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+	device(in, 1000).OOBIP = nil
+	if got, message := endpoint(in); got != nil || !strings.Contains(message, "no IPv4 address on a BMC interface and no out-of-band IP") {
+		t.Fatalf("endpoint %v message %q with neither address", got, message)
 	}
 }

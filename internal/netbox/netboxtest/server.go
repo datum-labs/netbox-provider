@@ -280,6 +280,16 @@ func (s *Server) throughDevice(records []map[string]any, collection string, site
 }
 
 func filter(records []map[string]any, collection string, query url.Values) []map[string]any {
+	// NetBox filters addresses by the interface they are assigned to.
+	if interfaces := query["interface_id"]; collection == "ipam/ip-addresses" && len(interfaces) > 0 {
+		out := []map[string]any{}
+		for _, record := range records {
+			if record["assigned_object_type"] == "dcim.interface" && slices.Contains(interfaces, fmt.Sprint(record["assigned_object_id"])) {
+				out = append(out, record)
+			}
+		}
+		return out
+	}
 	key, field := "site_id", "site"
 	switch {
 	case collection == "dcim/sites" || collection == "ipam/ip-addresses" || collection == "dcim/manufacturers":

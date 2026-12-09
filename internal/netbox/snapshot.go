@@ -4,6 +4,7 @@ package netbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -119,11 +121,18 @@ type IPAddressRef struct {
 }
 
 // IPAddress is an ipam/ip-addresses record. VRF is nil in the global table.
+// AssignedObjectType and AssignedObjectID name what the address is assigned
+// to, such as dcim.interface and an interface ID.
 type IPAddress struct {
-	ID      int64  `json:"id"`
-	Address string `json:"address,omitempty"`
-	VRF     *Ref   `json:"vrf,omitempty"`
+	ID                 int64  `json:"id"`
+	Address            string `json:"address,omitempty"`
+	VRF                *Ref   `json:"vrf,omitempty"`
+	AssignedObjectType string `json:"assigned_object_type,omitempty"`
+	AssignedObjectID   int64  `json:"assigned_object_id,omitempty"`
 }
+
+// ObjectTypeInterface is the NetBox object type of a dcim/interfaces record.
+const ObjectTypeInterface = "dcim.interface"
 
 // UnmarshalJSON accepts both role field names and null strings.
 func (d *Device) UnmarshalJSON(data []byte) error {
@@ -170,7 +179,8 @@ type Snapshot struct {
 	Cables      []Cable                `json:"cables"`
 	PowerPanels []PowerPanel           `json:"powerPanels"`
 	PowerFeeds  []PowerFeed            `json:"powerFeeds"`
-	// IPAddresses are the devices' out-of-band IP records.
+	// IPAddresses are the devices' out-of-band IP records, and the records
+	// of the addresses on the interfaces the scope names as BMC interfaces.
 	IPAddresses []IPAddress `json:"ipAddresses"`
 	// Manufacturers and Templates are read only for the device types the
 	// scoped devices use. Templates are keyed by collection.
@@ -213,6 +223,9 @@ type Scope struct {
 	PhysicalProfile bool
 	SchemaSHA256    string
 	SiteIDs         []int64
+	// BMCInterfaceNames are the exact names of the interfaces whose
+	// addresses are read. No other interface's addresses are read.
+	BMCInterfaceNames []string
 }
 
 func (s Scope) filter(key string) url.Values {
@@ -238,7 +251,7 @@ func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Sna
 	if err != nil {
 		return nil, err
 	}
-	return c.readReferenced(ctx, snapshot)
+	return c.readReferenced(ctx, snapshot, scope.BMCInterfaceNames)
 }
 
 // ObserveTwoSites qualifies both partitions independently but reads shared catalog
@@ -292,7 +305,7 @@ func (c *Client) ObserveTwoSites(ctx context.Context, sites []int64, pin string,
 	if err != nil {
 		return nil, err
 	}
-	return c.readReferenced(ctx, combined)
+	return c.readReferenced(ctx, combined, nil)
 }
 
 func (c *Client) readScope(ctx context.Context, scope Scope, now time.Time, seen map[string]map[int64]bool) (*Snapshot, error) {
@@ -391,11 +404,19 @@ func (c *Client) readScope(ctx context.Context, scope Scope, now time.Time, seen
 	return snapshot, nil
 }
 
-func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot) (*Snapshot, error) {
+func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot, bmcInterfaceNames []string) (*Snapshot, error) {
 	// Records the scoped devices refer to are read by ID, a bounded number
-	// per request: their out-of-band IPs, and the manufacturers and component
-	// templates of the device types they use.
-	var ipIDs, typeIDs, manufacturerIDs []string
+	// per request: their out-of-band IPs, the addresses on their BMC
+	// interfaces, and the manufacturers and component templates of the
+	// device types they use.
+	var ipIDs, interfaceIDs, typeIDs, manufacturerIDs []string
+	if len(bmcInterfaceNames) > 0 {
+		for _, i := range snapshot.Components[CollectionInterfaces] {
+			if slices.Contains(bmcInterfaceNames, i.Name) {
+				interfaceIDs = append(interfaceIDs, strconv.FormatInt(i.ID, 10))
+			}
+		}
+	}
 	usedType, usedManufacturer := map[int64]bool{}, map[int64]bool{}
 	for _, d := range snapshot.Devices {
 		if d.OOBIP != nil && d.OOBIP.ID > 0 {
@@ -416,6 +437,24 @@ func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot) (*Snaps
 	if snapshot.IPAddresses, err = listByID[IPAddress](ctx, c, CollectionIPAddresses, "id", ipIDs); err != nil {
 		return nil, err
 	}
+	onInterfaces, err := listByID[IPAddress](ctx, c, CollectionIPAddresses, "interface_id", interfaceIDs)
+	if err != nil {
+		return nil, err
+	}
+	// An out-of-band IP is usually also the address on the BMC interface.
+	// Each record is kept once, in ID order, so the digest does not depend
+	// on which read returned it.
+	read := map[int64]bool{}
+	for _, ip := range snapshot.IPAddresses {
+		read[ip.ID] = true
+	}
+	for _, ip := range onInterfaces {
+		if !read[ip.ID] {
+			read[ip.ID] = true
+			snapshot.IPAddresses = append(snapshot.IPAddresses, ip)
+		}
+	}
+	slices.SortFunc(snapshot.IPAddresses, func(a, b IPAddress) int { return cmp.Compare(a.ID, b.ID) })
 	if snapshot.Manufacturers, err = listByID[Manufacturer](ctx, c, CollectionManufacturers, "id", manufacturerIDs); err != nil {
 		return nil, err
 	}

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,9 +178,12 @@ type builder struct {
 	deviceTypeOf map[*Candidate]int64
 	rebound      map[*Candidate]bool
 	bmcVRFs      map[int64]bool
-	ips          map[int64]netbox.IPAddress
-	components   map[string]owned
-	logical      map[string]bool
+	// bmcInterfaceIPs holds, per device, the address records on the
+	// interfaces the mapping names as BMC ports.
+	bmcInterfaceIPs map[int64][]netbox.IPAddress
+	ips             map[int64]netbox.IPAddress
+	components      map[string]owned
+	logical         map[string]bool
 	// lanes are the breakout lane interfaces, by source key, and brokenOut
 	// the ports with a cable on one of their lanes; see breakout.go.
 	lanes     map[string]breakout
@@ -211,6 +215,10 @@ func Build(in Input) *Plan {
 		b.facilities[f.GetName()] = f
 	}
 	b.bmcRoles, b.bmcVRFs, b.ips = map[string]bool{}, map[int64]bool{}, map[int64]netbox.IPAddress{}
+	b.bmcInterfaceIPs = map[int64][]netbox.IPAddress{}
+	// bmcInterfaces maps each interface the mapping names as a BMC port to
+	// its device.
+	bmcInterfaces := map[int64]int64{}
 	if in.Mapping.BMC != nil {
 		for _, slug := range in.Mapping.BMC.RoleSlugs {
 			b.bmcRoles[slug] = true
@@ -218,9 +226,19 @@ func Build(in Input) *Plan {
 		for _, vrf := range in.Mapping.BMC.VRFIDs {
 			b.bmcVRFs[vrf] = true
 		}
+		if len(in.Mapping.BMC.InterfaceNames) > 0 {
+			for _, i := range in.Snapshot.Components[netbox.CollectionInterfaces] {
+				if i.Device != nil && slices.Contains(in.Mapping.BMC.InterfaceNames, i.Name) {
+					bmcInterfaces[i.ID] = i.Device.ID
+				}
+			}
+		}
 	}
 	for _, ip := range in.Snapshot.IPAddresses {
 		b.ips[ip.ID] = ip
+		if device, ok := bmcInterfaces[ip.AssignedObjectID]; ok && ip.AssignedObjectType == netbox.ObjectTypeInterface {
+			b.bmcInterfaceIPs[device] = append(b.bmcInterfaceIPs[device], ip)
+		}
 	}
 	b.mapPremises()
 	b.racks()
@@ -535,7 +553,7 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	}
 	note := ""
 	if device.Role != nil && b.bmcRoles[device.Role.Slug] {
-		endpoint, problem := bmcEndpoint(device, b.ips, b.bmcVRFs)
+		endpoint, problem := bmcEndpoint(device, b.bmcInterfaceIPs[device.ID], b.ips, b.bmcVRFs)
 		switch {
 		case identity.Unidentified:
 			note = "no BMC endpoint: a Device without hardware identity cannot record one"
