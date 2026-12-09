@@ -166,7 +166,9 @@ type BMCMapping struct {
 	// InterfaceNames are the exact NetBox interface names of a device's BMC
 	// port, for example IPMI1. The IPv4 address NetBox assigns to such an
 	// interface is the BMC address, ahead of the device's out-of-band IP. A
-	// device with no such interface, or with no IPv4 address on it, uses its
+	// LAG, bridge or virtual interface is never matched, and an address
+	// NetBox marks deprecated or reserved is not counted. A device with no
+	// such interface, or with no IPv4 address in use on it, uses its
 	// out-of-band IP. A device with more than one IPv4 address on these
 	// interfaces, or with one that is not usable, gets no BMC: the
 	// out-of-band IP is not used in its place. Unset uses only the

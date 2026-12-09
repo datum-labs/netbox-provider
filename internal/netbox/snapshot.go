@@ -122,13 +122,16 @@ type IPAddressRef struct {
 
 // IPAddress is an ipam/ip-addresses record. VRF is nil in the global table.
 // AssignedObjectType and AssignedObjectID name what the address is assigned
-// to, such as dcim.interface and an interface ID.
+// to, such as dcim.interface and an interface ID, and Status is NetBox's
+// status of the address, such as active. The three are kept only on a record
+// read as the address of a BMC interface.
 type IPAddress struct {
-	ID                 int64  `json:"id"`
-	Address            string `json:"address,omitempty"`
-	VRF                *Ref   `json:"vrf,omitempty"`
-	AssignedObjectType string `json:"assigned_object_type,omitempty"`
-	AssignedObjectID   int64  `json:"assigned_object_id,omitempty"`
+	ID                 int64   `json:"id"`
+	Address            string  `json:"address,omitempty"`
+	VRF                *Ref    `json:"vrf,omitempty"`
+	AssignedObjectType string  `json:"assigned_object_type,omitempty"`
+	AssignedObjectID   int64   `json:"assigned_object_id,omitempty"`
+	Status             *Choice `json:"status,omitempty"`
 }
 
 // ObjectTypeInterface is the NetBox object type of a dcim/interfaces record.
@@ -255,8 +258,10 @@ func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Sna
 }
 
 // ObserveTwoSites qualifies both partitions independently but reads shared catalog
-// and referenced records once. This entry point is not used by reconciliation.
-func (c *Client) ObserveTwoSites(ctx context.Context, sites []int64, pin string, now time.Time) (*Snapshot, error) {
+// and referenced records once. bmcInterfaceNames are the exact names of the
+// interfaces whose addresses are read, as Scope.BMCInterfaceNames. The shared
+// observation and the shared write both read through it.
+func (c *Client) ObserveTwoSites(ctx context.Context, sites []int64, pin string, bmcInterfaceNames []string, now time.Time) (*Snapshot, error) {
 	if len(sites) != 2 || sites[0] <= 0 || sites[1] <= 0 || sites[0] == sites[1] {
 		return nil, errProfile
 	}
@@ -305,7 +310,7 @@ func (c *Client) ObserveTwoSites(ctx context.Context, sites []int64, pin string,
 	if err != nil {
 		return nil, err
 	}
-	return c.readReferenced(ctx, combined, nil)
+	return c.readReferenced(ctx, combined, bmcInterfaceNames)
 }
 
 func (c *Client) readScope(ctx context.Context, scope Scope, now time.Time, seen map[string]map[int64]bool) (*Snapshot, error) {
@@ -437,24 +442,29 @@ func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot, bmcInte
 	if snapshot.IPAddresses, err = listByID[IPAddress](ctx, c, CollectionIPAddresses, "id", ipIDs); err != nil {
 		return nil, err
 	}
+	// An out-of-band IP record keeps only its address and VRF, so a source
+	// that names no BMC interface retains exactly what it did before.
+	for i := range snapshot.IPAddresses {
+		ip := &snapshot.IPAddresses[i]
+		ip.AssignedObjectType, ip.AssignedObjectID, ip.Status = "", 0, nil
+	}
 	onInterfaces, err := listByID[IPAddress](ctx, c, CollectionIPAddresses, "interface_id", interfaceIDs)
 	if err != nil {
 		return nil, err
 	}
-	// An out-of-band IP is usually also the address on the BMC interface.
-	// Each record is kept once, in ID order, so the digest does not depend
-	// on which read returned it.
-	read := map[int64]bool{}
-	for _, ip := range snapshot.IPAddresses {
-		read[ip.ID] = true
-	}
-	for _, ip := range onInterfaces {
-		if !read[ip.ID] {
-			read[ip.ID] = true
-			snapshot.IPAddresses = append(snapshot.IPAddresses, ip)
+	if len(onInterfaces) > 0 {
+		// An out-of-band IP is often also the address on the BMC interface.
+		// Each record is kept once, with its interface, in ID order, so the
+		// digest does not depend on which read returned it.
+		byID := map[int64]IPAddress{}
+		for _, ip := range snapshot.IPAddresses {
+			byID[ip.ID] = ip
 		}
+		for _, ip := range onInterfaces {
+			byID[ip.ID] = ip
+		}
+		snapshot.IPAddresses = slices.SortedFunc(maps.Values(byID), func(a, b IPAddress) int { return cmp.Compare(a.ID, b.ID) })
 	}
-	slices.SortFunc(snapshot.IPAddresses, func(a, b IPAddress) int { return cmp.Compare(a.ID, b.ID) })
 	if snapshot.Manufacturers, err = listByID[Manufacturer](ctx, c, CollectionManufacturers, "id", manufacturerIDs); err != nil {
 		return nil, err
 	}

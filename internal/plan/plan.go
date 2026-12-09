@@ -228,7 +228,9 @@ func Build(in Input) *Plan {
 		}
 		if len(in.Mapping.BMC.InterfaceNames) > 0 {
 			for _, i := range in.Snapshot.Components[netbox.CollectionInterfaces] {
-				if i.Device != nil && slices.Contains(in.Mapping.BMC.InterfaceNames, i.Name) {
+				// A LAG, bridge or virtual interface is not a port, whatever
+				// its name.
+				if i.Device != nil && !logicalInterfaceTypes[netbox.ChoiceValue(i.Type)] && slices.Contains(in.Mapping.BMC.InterfaceNames, i.Name) {
 					bmcInterfaces[i.ID] = i.Device.ID
 				}
 			}

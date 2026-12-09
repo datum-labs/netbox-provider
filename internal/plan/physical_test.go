@@ -590,9 +590,21 @@ func TestBMCInterfaceAddressIsUsedBeforeTheOutOfBandIP(t *testing.T) {
 		t.Fatalf("endpoint %v with an IPv6 address on the interface", got)
 	}
 
+	// An address NetBox marks deprecated or reserved beside the one in use
+	// does not make the interface ambiguous either.
+	for _, status := range []string{"deprecated", "reserved"} {
+		in = input(t)
+		in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+		onBMCInterface(in, "bmc0", "192.0.2.50/24", "192.0.2.51/24")
+		in.Snapshot.IPAddresses[len(in.Snapshot.IPAddresses)-1].Status = &netbox.Choice{Value: status}
+		if got, _ := endpoint(in); got != onInterface {
+			t.Fatalf("endpoint %v with a %s address on the interface", got, status)
+		}
+	}
+
 	// The out-of-band IP is used when the mapping names no interface, when
-	// the device has no interface of that name, and when the interface has
-	// no IPv4 address.
+	// the device has no interface of that name or only a logical one, and
+	// when the interface has no IPv4 address in use.
 	for name, arrange := range map[string]func(plan.Input){
 		"mapping names no interface": func(in plan.Input) { onBMCInterface(in, "bmc0", "192.0.2.50/24") },
 		"no interface of that name": func(in plan.Input) {
@@ -610,6 +622,22 @@ func TestBMCInterfaceAddressIsUsedBeforeTheOutOfBandIP(t *testing.T) {
 		"interface with only IPv6": func(in plan.Input) {
 			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
 			onBMCInterface(in, "bmc0", "2001:db8::50/64")
+		},
+		"interface whose only address is deprecated": func(in plan.Input) {
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			onBMCInterface(in, "bmc0", "192.0.2.50/24")
+			in.Snapshot.IPAddresses[len(in.Snapshot.IPAddresses)-1].Status = &netbox.Choice{Value: "deprecated"}
+		},
+		"a LAG with the name is not a port": func(in plan.Input) {
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			onBMCInterface(in, "bmc0", "192.0.2.50/24")
+			interfaces := in.Snapshot.Components[netbox.CollectionInterfaces]
+			interfaces[len(interfaces)-1].Type = &netbox.Choice{Value: "lag"}
+		},
+		"a virtual machine interface with the same ID": func(in plan.Input) {
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			onBMCInterface(in, "bmc0", "192.0.2.50/24")
+			in.Snapshot.IPAddresses[len(in.Snapshot.IPAddresses)-1].AssignedObjectType = "virtualization.vminterface"
 		},
 	} {
 		in := input(t)

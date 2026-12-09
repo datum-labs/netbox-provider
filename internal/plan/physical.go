@@ -441,6 +441,11 @@ const bmcPort = "443"
 // multicast addresses are rejected as well.
 var reservedIPv4 = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("240.0.0.0/4")}
 
+// retiredAddressStatuses are NetBox address statuses of an address that is
+// not in use: one kept for the record or held for later. Such an address on
+// a BMC interface is not the BMC's address and is not counted.
+var retiredAddressStatuses = map[string]bool{"deprecated": true, "reserved": true}
+
 // bmcEndpoint returns https://<IPv4>:443 for a device, or why there is none.
 // The address is the one IPv4 address NetBox records on the device's BMC
 // interfaces, onInterfaces, when there is one. A device with none there uses
@@ -452,6 +457,9 @@ var reservedIPv4 = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.Must
 func bmcEndpoint(device netbox.Device, onInterfaces []netbox.IPAddress, ips map[int64]netbox.IPAddress, vrfs map[int64]bool) (string, string) {
 	var onInterface []netbox.IPAddress
 	for _, ip := range onInterfaces {
+		if retiredAddressStatuses[netbox.ChoiceValue(ip.Status)] {
+			continue
+		}
 		if addr, ok := parseAddress(ip.Address); ok && addr.Is4() {
 			onInterface = append(onInterface, ip)
 		}

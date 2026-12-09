@@ -322,6 +322,36 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(h.source().ResourceVersion).To(Equal(before.ResourceVersion))
 		Expect(h.recorder.Applies()).To(HaveLen(writes))
 	})
+	It("reads the addresses on the mapping's BMC interfaces for both sites", func() {
+		h, pins, _ := ordinaryTwoSiteFixture()
+		// As NetBox does, return an interface for the site of its device.
+		h.server.ScopeThroughDevices()
+		for _, site := range []int{1, 2} {
+			h.server.Add(netbox.CollectionInterfaces, map[string]any{
+				"id": 2090 + site, "device": map[string]any{"id": 1000 + site}, "name": "bmc0", "type": map[string]any{"value": "1000base-t"},
+			})
+			h.server.Add(netbox.CollectionIPAddresses, map[string]any{
+				"id": 9100 + site, "address": fmt.Sprintf("192.0.2.%d/24", 50+site), "assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": 2090 + site,
+			})
+		}
+		addresses := func() []int64 {
+			observation, err := readShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), nil)
+			Expect(err).NotTo(HaveOccurred())
+			var ids []int64
+			for _, ip := range observation.input.Snapshot.IPAddresses {
+				ids = append(ids, ip.ID)
+			}
+			return ids
+		}
+		Expect(addresses()).To(BeEmpty(), "no interface is named, so none of their addresses is read")
+
+		var mapping api.NetBoxMapping
+		Expect(k8sClient.Get(ctx, pins.Source, &mapping)).To(Succeed())
+		mapping.Spec.BMC.InterfaceNames = []string{"bmc0"}
+		Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
+		Expect(addresses()).To(Equal([]int64{9101, 9102}))
+	})
+
 	It("uses the live reader, compares Observe and Create, preserves sibling ownership and converges", func() {
 		server := startReviewedProjectionEnvironment()
 		h := newHarness().withSourceAndToken(api.SourceModeCreate)
