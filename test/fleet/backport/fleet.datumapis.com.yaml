@@ -175,6 +175,9 @@ spec:
     - name: Lifecycle
       type: string
       jsonPath: .spec.lifecycle
+    - name: Role
+      type: string
+      jsonPath: .spec.role
     - name: System UUID
       type: string
       priority: 1
@@ -194,6 +197,8 @@ spec:
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
+    selectableFields:
+    - jsonPath: .spec.role
     schema:
       openAPIV3Schema:
         type: object
@@ -262,6 +267,9 @@ spec:
                 type: string
                 enum: [Active, Decommissioning, Retired]
                 default: Active
+              role:
+                type: string
+                enum: [server, network, power, passive]
               deviceTypeRef:
                 type: object
                 required:
@@ -387,9 +395,8 @@ spec:
                     type: string
                     maxLength: 2048
                     x-kubernetes-validations:
-                    - rule: isURL(self) && url(self).getScheme() == 'https' && !self.contains('@') && url(self).getHostname()
-                        != ''
-                      message: bmc.endpoint must be an https URL without credentials
+                    - rule: isURL(self) && self.matches('^https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?/?$') && url(self).getHostname() != ''
+                      message: bmc.endpoint must be an https host and optional port, with no credentials, path, query, or fragment
               interfaces:
                 type: array
                 maxItems: 32
