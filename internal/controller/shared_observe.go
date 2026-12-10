@@ -26,8 +26,23 @@ func (pins ObservePins) matches(source *api.NetBoxSource) bool {
 		pins.UID != "" && pins.UID == string(source.UID) && pins.System != "" && pins.System == source.Spec.SourceID &&
 		pins.URL != "" && pins.URL == source.Spec.URL && pins.Target != "" && pins.Target == source.Spec.Target.Namespace &&
 		pins.Revision != "" && source.DeletionTimestamp == nil && !source.Spec.Suspend && source.Spec.Mode == api.SourceModeCreate && source.Spec.Target.Writer == api.FleetWriterOperator &&
-		len(pins.Sites) == 2 && pins.Sites[0] > 0 && pins.Sites[1] > 0 && pins.Sites[0] != pins.Sites[1] &&
-		len(source.Spec.Scope.SiteIDs) == 2 && slices.Contains(source.Spec.Scope.SiteIDs, pins.Sites[0]) && slices.Contains(source.Spec.Scope.SiteIDs, pins.Sites[1])
+		pins.sitesMatch(source.Spec.Scope.SiteIDs)
+}
+
+// sitesMatch reports whether the pinned sites are a valid list and exactly the
+// sites of scope, in any order. A site in only one of the two is a mismatch:
+// a scope that gained a site was not reviewed, and a pin the scope lacks would
+// read outside it.
+func (pins ObservePins) sitesMatch(scope []int64) bool {
+	if !netbox.ValidPinnedSites(pins.Sites) || len(scope) != len(pins.Sites) {
+		return false
+	}
+	for _, site := range pins.Sites {
+		if !slices.Contains(scope, site) {
+			return false
+		}
+	}
+	return true
 }
 
 type ObserveSummary struct{ Creates, Updates, Unchanged, Quarantined, Unresolved, NonCandidates, Retained int }
@@ -83,13 +98,13 @@ func readShared(ctx context.Context, local, remote client.Reader, pins ObservePi
 	if mapping.Spec.BMC != nil {
 		bmcInterfaceNames = mapping.Spec.BMC.InterfaceNames
 	}
-	snapshot, err := reader.ObserveTwoSites(ctx, pins.Sites, pins.Schema, bmcInterfaceNames, time.Now())
+	snapshot, err := reader.ObserveSites(ctx, pins.Sites, pins.Schema, bmcInterfaceNames, time.Now())
 	if manager != nil && errors.Is(err, netbox.ErrCredentialsRejected) {
 		manager.rememberRejected(pins.Source, source.Generation, token, max(rejectedCredentialsInterval, interval(source)))
 		return nil, netbox.ErrCredentialsRejected
 	}
 	if err != nil {
-		return nil, errors.New("two-site source observation incomplete")
+		return nil, errors.New("pinned-site source observation incomplete")
 	}
 	existing, err := observeFleet(ctx, remote, pins.Target)
 	if err != nil {

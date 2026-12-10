@@ -267,12 +267,34 @@ func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Sna
 	return c.readReferenced(ctx, snapshot, scope.BMCInterfaceNames)
 }
 
-// ObserveTwoSites qualifies both partitions independently but reads shared catalog
-// and referenced records once. bmcInterfaceNames are the exact names of the
-// interfaces whose addresses are read, as Scope.BMCInterfaceNames. The shared
-// observation and the shared write both read through it.
-func (c *Client) ObserveTwoSites(ctx context.Context, sites []int64, pin string, bmcInterfaceNames []string, now time.Time) (*Snapshot, error) {
-	if len(sites) != 2 || sites[0] <= 0 || sites[1] <= 0 || sites[0] == sites[1] {
+// MaxPinnedSites is the most sites one pinned observation reads. It equals
+// the most site IDs a NetBoxSource scope holds.
+const MaxPinnedSites = 64
+
+// ValidPinnedSites reports whether sites is a list ObserveSites reads: one to
+// MaxPinnedSites site IDs, each positive and none repeated.
+func ValidPinnedSites(sites []int64) bool {
+	if len(sites) == 0 || len(sites) > MaxPinnedSites {
+		return false
+	}
+	seen := map[int64]bool{}
+	for _, site := range sites {
+		if site <= 0 || seen[site] {
+			return false
+		}
+		seen[site] = true
+	}
+	return true
+}
+
+// ObserveSites qualifies the partition of each pinned site independently, in
+// the order given, but reads shared catalog and referenced records once. A
+// partition that fails returns an error and no snapshot, whichever site it
+// is. bmcInterfaceNames are the exact names of the interfaces whose addresses
+// are read, as Scope.BMCInterfaceNames. The shared observation and the shared
+// write both read through it.
+func (c *Client) ObserveSites(ctx context.Context, sites []int64, pin string, bmcInterfaceNames []string, now time.Time) (*Snapshot, error) {
+	if !ValidPinnedSites(sites) {
 		return nil, errProfile
 	}
 	seen := map[string]map[int64]bool{}
@@ -307,6 +329,8 @@ func (c *Client) ObserveTwoSites(ctx context.Context, sites []int64, pin string,
 		for collection, rows := range part.Components {
 			combined.Components[collection] = append(combined.Components[collection], rows...)
 		}
+		// A read of several sites has no one site. Nothing outside this
+		// package reads the field.
 		combined.Physical.Site = 0
 		maps.Copy(combined.Physical.Components, part.Physical.Components)
 		maps.Copy(combined.Physical.Cables, part.Physical.Cables)

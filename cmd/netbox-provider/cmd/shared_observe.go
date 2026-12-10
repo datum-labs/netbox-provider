@@ -16,7 +16,7 @@ import (
 func newSharedObserveCommand() *cobra.Command {
 	var path, fleetPin string
 	var pins controller.ObservePins
-	cmd := &cobra.Command{Use: "observe-shared-physical", Short: "Plan physical changes for one pinned two-site Create source without writes", Args: cobra.NoArgs, SilenceUsage: true, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "observe-shared-physical", Short: "Plan physical changes for the pinned sites of one Create source without writes", Args: cobra.NoArgs, SilenceUsage: true, RunE: func(cmd *cobra.Command, _ []string) error {
 		data, err := os.ReadFile(path)
 		var operator config.NetBoxSourceOperator
 		if err != nil || runtime.DecodeInto(codecs.UniversalDecoder(), data, &operator) != nil || operator.Fleet.KubeconfigPath == "" {
@@ -60,7 +60,7 @@ func newSharedObserveCommand() *cobra.Command {
 	flags.StringVar(&pins.System, "source-id", "", "Reviewed source identity")
 	flags.StringVar(&pins.URL, "source-url", "", "Reviewed installation URL")
 	flags.StringVar(&pins.Target, "target-namespace", "", "Reviewed Fleet namespace")
-	flags.Int64SliceVar(&pins.Sites, "site-ids", nil, "Both reviewed site IDs, comma-separated")
+	flags.Int64SliceVar(&pins.Sites, "site-ids", nil, "Every reviewed site ID of the source scope (1 to 64), comma-separated")
 	flags.StringVar(&pins.Revision, "mapping-revision", "", "Reviewed mapping revision")
 	flags.StringVar(&pins.Schema, "source-schema", "", "Reviewed NetBox schema SHA256")
 	flags.StringVar(&fleetPin, "fleet-schema", "", "Reviewed project OpenAPI SHA256")

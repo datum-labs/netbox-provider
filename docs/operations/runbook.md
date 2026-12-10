@@ -169,11 +169,14 @@ keeps identity immutable, so the placeholder has to be removed in Fleet by
 whoever owns that inventory before the identified Device can be created;
 the next reconcile then creates it.
 
-## Observe the shared two-site source
+## Observe the shared pinned-site source
+
+One source can be pinned to between 1 and 64 NetBox sites. The pinned sites
+must be exactly the sites in the source's `spec.scope.siteIDs`, in any order.
 
 Run this only after a reviewed image containing the command is already running.
 Use independently reviewed source, mapping and schema pins, not values derived
-automatically from this observation. Leave the existing Create source, its two
+automatically from this observation. Leave the existing Create source, its
 site mappings and operator configuration intact. In particular, **do not set
 the operator's single-site physical profile**. No token or kubeconfig is an
 argument; the process resolves both clients and the referenced Secret inside
@@ -184,14 +187,20 @@ kubectl -n "$MANAGER_NAMESPACE" exec deploy/netbox-provider-manager -c manager -
   /netbox-provider observe-shared-physical --config=/etc/netbox-provider/manager/config.yaml \
   --namespace="$SOURCE_NAMESPACE" --source="$SOURCE_NAME" --source-uid="$SOURCE_UID" \
   --source-id="$SOURCE_ID" --source-url="$SOURCE_URL" --target-namespace="$TARGET_NAMESPACE" \
-  --site-ids="$SITE_A,$SITE_B" --mapping-revision="$MAPPING_REVISION" \
+  --site-ids="$SITE_IDS" --mapping-revision="$MAPPING_REVISION" \
   --source-schema="$NETBOX_SCHEMA_SHA256" --fleet-schema="$PROJECT_SCHEMA_SHA256"
 ```
 
+`$SITE_IDS` is every site ID of the source scope, comma-separated, such as
+`1,2,3`. A list that leaves out a scoped site, names a site outside the
+scope, repeats a site or is empty is rejected before any read.
+
 The command qualifies project OpenAPI without a CRD fallback. It qualifies
 and checks NetBox rows separately for each site, rejecting overlapping local
-IDs. Only after both succeed does it read catalog and referenced data for
+IDs. Only after every site succeeds does it read catalog and referenced data for
 the union and run the production planner once against the whole Fleet namespace.
+A row in one site that fails qualification fails the observation for every
+site; there is no per-site result.
 This keeps identity collisions, dependencies and missing records source-wide.
 Pending releases remain held. No status, release, inventory or lease is written.
 Only aggregate candidate actions, non-candidate source records and retained
@@ -217,7 +226,7 @@ source ID holds that source rather than falling back to ordinary Create.
 
 1. Obtain provider review and separately review the staging configuration.
    Run `observe-shared-physical` under the deployed identity, using the exact
-   source, both mapped sites and independently reviewed schema pins. Review
+   source, every mapped site and independently reviewed schema pins. Review
    held and retained records, not just update counts. Check for pending
    releases: the qualified shared writer spends an entire pass retrying only
    those releases. It re-reads ownership and checks the recorded Fleet UID;
@@ -245,10 +254,12 @@ source ID holds that source rather than falling back to ordinary Create.
    qualified pins. Leave `fleet.physicalSourceID` unset (single-site profile).
    Set `fleet.sharedPhysicalWrite` with **all** of: `namespace` (same as
    `--namespace`), `name`, `uid`, `generation`, `sourceID`, `url`, `target`,
-   `sites` (both numeric IDs), `mappingRevision` and `mappingResourceVersion`
+   `sites` (every numeric site ID of the source scope), `mappingRevision` and `mappingResourceVersion`
    (opaque string). Pin the live source generation and mapping version you
    reviewed; do not resolve them dynamically in the manifest. Restart under
    the existing lease. A changed mapping or source requires renewed review.
+   The manager refuses to start when `sites` is empty, repeats a site, holds
+   an ID that is not positive or lists more than 64 sites.
 4. Check `status.lastObservation`, `SharedPhysicalAuthority`, `Applied` and
    `Ready`. Before SSA the manager retains the snapshot digest, mapping
    revision and authority digest. It rechecks source and mapping versions
@@ -263,7 +274,7 @@ source ID holds that source rather than falling back to ordinary Create.
    raced another writer, the in-flight reconcile still attempts to release
    its own fields at the UID and version returned by that apply. A failed
    release stays on the original source; suspended reconciles do not retry it.
-   To recover, keep shared mode configured, requalify both sites and the
+   To recover, keep shared mode configured, requalify every pinned site and the
    mapping, and review and pin the resumed source generation under the same
    Lease. Resuming authorizes normal shared writes after cleanup and a fresh
    plan; keep it suspended if those writes are not approved. Inspect Fleet
@@ -272,3 +283,60 @@ source ID holds that source rather than falling back to ordinary Create.
    omitting previously owned fields in SSA can remove them. Resume ordinary
    Create only after that change is explicitly accepted; do not clear holds,
    change identity, or start an overlapping writer as a rollback shortcut.
+
+### Add a site
+
+Add a site to the existing source. Do not create a second source for it: the
+[design](../architecture/design.md#safety-rules-and-how-they-are-enforced)
+has the reason.
+
+> [!IMPORTANT]
+> All sites of the source share one plan. From step 3 until step 6 takes
+> effect, **every** write for the source is held, including writes for the
+> sites already imported. Once the new site is pinned, a row in it that fails
+> qualification holds every site, not only the new one.
+
+1. Deploy an image that accepts the number of sites you will pin. An image
+   that accepts only two sites holds the source for as long as a third is
+   pinned.
+2. Check that the Fleet Site and Facility for the new site already exist. The
+   controller creates neither, and maps the NetBox site only to the Facility.
+   A site whose Facility is missing leaves its records `Unresolved`.
+3. Edit the mapping in one change: add the `facilities[]` entry that maps the
+   new NetBox site to its Facility, add a `devices[]` entry for each device
+   to import, and set a new `revision`. Writes are held from this edit: the
+   mapping no longer has the pinned revision or resource version.
+4. Add the site ID to the source's `spec.scope.siteIDs`. The pinned sites no
+   longer match the scope, so the source stays held, with
+   `Applied=Unknown` and the message
+   `shared write authority does not match source`. Nothing is written,
+   retained or removed while it is held.
+5. Run [`observe-shared-physical`](#observe-the-shared-pinned-site-source)
+   with every site ID in `--site-ids` and the new `--mapping-revision`.
+   Review the summary. `creates` should cover only the new site's records,
+   plus any DeviceType or Manufacturer no existing site uses. A type or
+   manufacturer an existing site already uses is not created again.
+   `retained` should not grow. An `updates` count means an existing site
+   changed in NetBox while held; review it as you would any update. A
+   failure names no site: fix the NetBox rows or the mapping for the new
+   site and run it again.
+6. Re-pin `fleet.sharedPhysicalWrite` in the manager config: `sites` (every
+   site ID), `generation` (the source's new `metadata.generation`),
+   `mappingRevision` and `mappingResourceVersion`. All four changed. Restart
+   under the existing Lease.
+7. Verify as in step 4 of
+   [the enable procedure](#enable-or-stop-shared-physical-reconciliation):
+   `Applied=True`, and the records of the earlier sites keep their UIDs. Run
+   `observe-shared-physical` again and expect `creates=0 updates=0`.
+
+**To roll back before step 6**, take the site ID out of the scope and restore
+the mapping. The source generation and the mapping resource version have
+still changed, so re-pin `generation`, `mappingRevision` and
+`mappingResourceVersion` for the earlier sites and restart. Nothing was
+written for the new site.
+
+**To roll back after step 6**, take the site ID out of the scope, observe and
+re-pin the earlier sites in the same way. The new site's records stay in
+Fleet and are reported as `RetainedMissingSource`. The controller never
+deletes them; whoever owns that inventory removes them in Fleet if they must
+go. Do not point a second source at the site instead.

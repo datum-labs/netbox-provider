@@ -175,7 +175,7 @@ var _ = Describe("breakout lanes", func() {
 	// Fleet schema pin is taken from it.
 	// Each extra setup runs before the first pass.
 	sharedSwitch := func(extra ...func(*harness)) *harness {
-		h, pins, _ := ordinaryTwoSiteFixture()
+		h, pins, _ := ordinaryPinnedSitesFixture(1, 2)
 		// Each site's read lists only its own components and cables.
 		h.server.ScopeThroughDevices()
 		addSwitch(h, "example-switch-vendor", nil)
