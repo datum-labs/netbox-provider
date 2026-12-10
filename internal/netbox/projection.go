@@ -306,7 +306,7 @@ func (read *physicalRead) finish(snapshot *Snapshot) (*PhysicalObservation, erro
 	for _, feed := range snapshot.PowerFeeds {
 		end := offlinecabling.End{Type: "dcim.powerfeed", ID: feed.ID}
 		local[end] = read.site
-		plannedFeeds[end] = feed.Status != nil && feed.Status.Value == "planned"
+		plannedFeeds[end] = NotInstalled(feed.Status)
 	}
 	usedEnds := map[offlinecabling.End]bool{}
 	for _, collection := range []string{CollectionCables, CollectionFrontPorts, CollectionRearPorts} {

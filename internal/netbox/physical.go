@@ -40,6 +40,14 @@ type Choice struct {
 	Value string `json:"value,omitempty"`
 }
 
+// NotInstalled reports whether a NetBox status says the record is not installed
+// yet: planned, or for a device staged. Devices, cables and power feeds share
+// this one reading. Every other status, and no status, is installed equipment.
+func NotInstalled(status *Choice) bool {
+	value := ChoiceValue(status)
+	return value == "planned" || value == "staged"
+}
+
 // ChoiceValue returns the choice's value, or "" when it is absent.
 func ChoiceValue(c *Choice) string {
 	if c == nil {

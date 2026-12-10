@@ -340,6 +340,27 @@ func TestSnapshotAllowlistsFieldsAndIsStable(t *testing.T) {
 	if byID[1002].Role == nil || byID[1002].Role.Slug != "server" {
 		t.Error("NetBox 3 device_role was not decoded as the role")
 	}
+	// Only a status that says the device is not installed is retained, so
+	// installed devices keep the digest they had before status was read.
+	if netbox.ChoiceValue(byID[1001].Status) != "planned" || byID[1000].Status != nil || byID[1002].Status != nil {
+		t.Errorf("status retained as %+v %+v %+v", byID[1001].Status, byID[1000].Status, byID[1002].Status)
+	}
+	withStatus := func(status string) string {
+		var device netbox.Device
+		if err := json.Unmarshal([]byte(`{"id": 1, "status": {"value": "`+status+`", "label": "synthetic"}}`), &device); err != nil {
+			t.Fatal(err)
+		}
+		return (&netbox.Snapshot{Devices: []netbox.Device{device}}).Digest()
+	}
+	without := (&netbox.Snapshot{Devices: []netbox.Device{{ID: 1}}}).Digest()
+	for status, moves := range map[string]bool{"active": false, "offline": false, "failed": false, "inventory": false, "decommissioning": false, "planned": true, "staged": true} {
+		if (withStatus(status) != without) != moves {
+			t.Errorf("status %s: digest moved = %v, want %v", status, !moves, moves)
+		}
+	}
+	if withStatus("planned") == withStatus("staged") {
+		t.Error("a planned and a staged device share a digest")
+	}
 	if byID[1001].AssetTag != "" || byID[1000].AssetTag != "SYNTH-ASSET-0001" {
 		t.Error("asset tags decoded incorrectly")
 	}

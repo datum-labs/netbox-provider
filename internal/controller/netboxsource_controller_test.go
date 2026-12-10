@@ -180,6 +180,80 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		Expect(h.recorder.Applies()).NotTo(ContainElement("Device/" + plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1001"}, fleet.KindDevice)))
 	})
 
+	DescribeTable("plans only the claim of a device that is not installed and has no serial, and its Device on arrival", func(arrivesWith string) {
+		h := newHarness()
+		h.server.Set(netbox.CollectionDevices, 1000, "status", map[string]any{"value": "planned", "label": "Planned"})
+		h.server.Set(netbox.CollectionDevices, 1000, "serial", "")
+		h.withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		key := plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}
+		get := func(kind string) (*unstructured.Unstructured, error) {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(fleet.GVK(kind))
+			return obj, k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: plan.Name(key, kind)}, obj)
+		}
+
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		s := h.source()
+		Expect(s.Status.Records).To(ContainElement(SatisfyAll(HaveField("Source", "dcim/devices/1000"), HaveField("Target", ""),
+			HaveField("State", netboxv1alpha1.RecordStateExcluded), HaveField("Reason", plan.ReasonAwaitingIdentity))))
+		Expect(recordFor(s, "dcim/devices/1000", "DeviceClaim").State).To(Equal(netboxv1alpha1.RecordStateCreated))
+		claim, err := get(fleet.KindDeviceClaim)
+		Expect(err).NotTo(HaveOccurred())
+		expected, _, _ := unstructured.NestedMap(claim.Object, "spec", "expectedIdentity")
+		Expect(expected).To(Equal(map[string]any{"manufacturer": "Example Vendor", "model": "Example 1U Server"}))
+		_, err = get(fleet.KindDevice)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no placeholder Device holds the planned slot")
+		Expect(h.recorder.Applies()).NotTo(ContainElement("Device/" + plan.Name(key, fleet.KindDevice)))
+		Expect(s.Status.Records).To(ContainElement(SatisfyAll(HaveField("Source", "dcim/cables/5000"), HaveField("Reason", plan.ReasonEndpointUnavailable))))
+
+		// Waiting writes nothing.
+		writes := len(h.recorder.Applies())
+		h.r.Now = func() time.Time { return testNow.Add(time.Hour) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(writes))
+
+		// The machine is installed.
+		h.server.Set(netbox.CollectionDevices, 1000, "status", map[string]any{"value": "active", "label": "Active"})
+		h.server.Set(netbox.CollectionDevices, 1000, "serial", arrivesWith)
+		h.r.Now = func() time.Time { return testNow.Add(2 * time.Hour) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		s = h.source()
+		Expect(recordFor(s, "dcim/devices/1000", "Device").State).To(Equal(netboxv1alpha1.RecordStateCreated), "%+v", s.Status.Records)
+		device, err := get(fleet.KindDevice)
+		Expect(err).NotTo(HaveOccurred())
+		bound, _, _ := unstructured.NestedString(device.Object, "spec", "claimRef", "name")
+		Expect(bound).To(Equal(claim.GetName()))
+		identity, _, _ := unstructured.NestedMap(device.Object, "spec", "identity")
+		after, err := get(fleet.KindDeviceClaim)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after.GetUID()).To(Equal(claim.GetUID()), "the Device binds to the claim the planned slot already had")
+		expected, _, _ = unstructured.NestedMap(after.Object, "spec", "expectedIdentity")
+		if arrivesWith == "" {
+			Expect(identity).To(HaveKeyWithValue("unidentified", true))
+			Expect(identity).NotTo(HaveKey("serial"))
+			Expect(expected).NotTo(HaveKey("serial"))
+			Expect(after.GetResourceVersion()).To(Equal(claim.GetResourceVersion()))
+		} else {
+			Expect(identity).To(HaveKeyWithValue("serial", arrivesWith))
+			Expect(identity).NotTo(HaveKey("unidentified"))
+			Expect(expected).To(HaveKeyWithValue("serial", arrivesWith), "Fleet admits a serial on the claim's expected identity")
+			Expect(recordFor(s, "dcim/devices/1000", "DeviceClaim").State).To(Equal(netboxv1alpha1.RecordStateUpdated))
+		}
+		Expect(recordFor(s, "dcim/cables/5000", "Cable").State).To(Equal(netboxv1alpha1.RecordStateCreated))
+
+		writes = len(h.recorder.Applies())
+		h.r.Now = func() time.Time { return testNow.Add(3 * time.Hour) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(writes), "the arrival converges")
+	},
+		Entry("with a reviewed chassis serial", "SYNTH-CHASSIS-0001"),
+		Entry("still without a serial, as an unidentified Device", ""),
+	)
+
 	It("quarantines an identity collision with an existing Device", func() {
 		h := newHarness()
 		legacy := fleetObject(fleet.KindDevice, h.namespace, "legacy-device", map[string]any{

@@ -94,7 +94,8 @@ type DeviceType struct {
 }
 
 // Device is a dcim/devices record. NetBox 4 names the role "role"; NetBox 3
-// names it "device_role". Both decode into Role.
+// names it "device_role". Both decode into Role. Both read paths decode the
+// same rows into it.
 type Device struct {
 	ID         int64    `json:"id"`
 	Name       string   `json:"name,omitempty"`
@@ -111,6 +112,12 @@ type Device struct {
 	Face     *Choice  `json:"face,omitempty"`
 	// OOBIP is the device's out-of-band management address.
 	OOBIP *IPAddressRef `json:"oob_ip,omitempty"`
+	// Status is kept only when it says the device is not installed yet (see
+	// NotInstalled), the one case the plan reads it for. Any other status is
+	// dropped, so a source whose devices are all installed retains exactly
+	// what it did before the field existed and its snapshot digest does not
+	// move.
+	Status *Choice `json:"status,omitempty"`
 }
 
 // IPAddressRef is a nested ipam/ip-addresses reference. NetBox's nested form
@@ -154,6 +161,9 @@ func (d *Device) UnmarshalJSON(data []byte) error {
 	d.Name, d.AssetTag, d.Serial = deref(decoded.Name), deref(decoded.AssetTag), deref(decoded.Serial)
 	if d.Role == nil {
 		d.Role = decoded.DeviceRole
+	}
+	if !NotInstalled(d.Status) {
+		d.Status = nil
 	}
 	return nil
 }

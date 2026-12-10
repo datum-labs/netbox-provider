@@ -54,6 +54,7 @@ const (
 	ReasonFieldTooLong          = "FieldTooLong"
 	ReasonMissingSource         = "MissingFromSnapshot"
 	ReasonIdentityUnavailable   = "IdentityUnavailable"
+	ReasonAwaitingIdentity      = "AwaitingIdentity"
 )
 
 // Fixed reasons written with Fleet's unidentified-device marker. They describe
@@ -530,10 +531,27 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	// so it can be cabled, but it can never be enrolled as capacity. A
 	// provider host ID is a provider's record, not missing identity, so that
 	// Device is deferred until a chassis serial or system UUID is known.
+	//
+	// A device NetBox says is not installed yet is deferred too. Fleet keeps
+	// identity immutable, so an unidentified Device written for a planned slot
+	// could never become the machine that arrives with a serial, and would
+	// hold the slot's claim against it. Only the claim is planned; the Device
+	// follows once a reviewed chassis serial is recorded or the device is
+	// installed. Nothing needs review meanwhile, so the record is Excluded
+	// like a planned cable or feed, not Unresolved.
 	if identity.Serial == "" {
 		if m.SerialMeaning == netboxv1alpha1.SerialMeaningProviderHostID {
 			b.record(source, netboxv1alpha1.RecordStateUnresolved, ReasonIdentityUnavailable,
 				"the serial is a provider host ID, not a chassis serial; the DeviceClaim is planned and the Device is not created")
+			return
+		}
+		if netbox.NotInstalled(device.Status) {
+			message := "NetBox status is " + netbox.ChoiceValue(device.Status) + " and no reviewed chassis serial is recorded; the DeviceClaim is planned and the Device is created once a serial is recorded or the device is installed"
+			name := Name(ref, fleet.KindDevice)
+			if slices.ContainsFunc(b.in.Existing[fleet.KindDevice], func(o unstructured.Unstructured) bool { return o.GetName() == name }) {
+				message += "; Device " + name + " already exists and is left unchanged"
+			}
+			b.record(source, netboxv1alpha1.RecordStateExcluded, ReasonAwaitingIdentity, message)
 			return
 		}
 		identity.Unidentified = true

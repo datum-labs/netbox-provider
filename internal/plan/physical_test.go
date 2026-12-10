@@ -147,6 +147,21 @@ func TestCablesNeverReferenceRecordsThatAreNotCreated(t *testing.T) {
 		t.Fatalf("rack %+v feed %+v cable %+v", got["Rack dcim/racks/100"], got["PowerFeed dcim/power-feeds/6000"], got["Cable dcim/cables/5002"])
 	}
 
+	// A device that is not installed and has no serial has only its claim, so
+	// its cable has no Device to reach and no BMC is written for it.
+	in = input(t)
+	server := device(in, 1000)
+	server.Serial, server.Status = "", &netbox.Choice{Value: "planned"}
+	claimOnly := plan.Build(in)
+	if got = outcomes(claimOnly); got["record dcim/cables/5000"] != (outcome{plan.ActionUnresolved, plan.ReasonEndpointUnavailable}) || got["DeviceClaim dcim/devices/1000"].action != plan.ActionCreate {
+		t.Fatalf("cable %+v claim %+v", got["record dcim/cables/5000"], got["DeviceClaim dcim/devices/1000"])
+	}
+	for _, c := range claimOnly.Candidates {
+		if c.Source == "dcim/devices/1000" && (c.Kind == fleet.KindDevice || field(t, c, "bmc") != nil) {
+			t.Fatalf("%s planned for a claim-only device", c.Key())
+		}
+	}
+
 	// Unresolved and excluded devices have no Device for a cable to reach.
 	got = outcomes(plan.Build(input(t)))
 	for _, source := range []string{"dcim/cables/5003", "dcim/cables/5004"} {

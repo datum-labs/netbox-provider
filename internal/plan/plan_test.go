@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -339,6 +340,111 @@ func TestDeviceWithoutSerialIsRecordedAsUnidentified(t *testing.T) {
 	// A provider host ID is a provider's record, not missing identity.
 	if hasCandidate(p, fleet.KindDevice, "dcim/devices/1001") || outcomes(p)["record dcim/devices/1001"].reason != plan.ReasonIdentityUnavailable {
 		t.Fatal("a provider-hosted server was recorded as unidentified hardware")
+	}
+}
+
+func TestDeviceNotInstalledWithoutIdentityIsClaimOnly(t *testing.T) {
+	status := func(value string) *netbox.Choice { return &netbox.Choice{Value: value} }
+	build := func(id int64, serial string, state *netbox.Choice) *plan.Plan {
+		in := input(t)
+		d := device(in, id)
+		d.Serial, d.Status = serial, state
+		return plan.Build(in)
+	}
+	source := func(id int64) string { return "dcim/devices/" + strconv.FormatInt(id, 10) }
+
+	// A server reviewed as chassis, a server whose serial is unreviewed, and a
+	// switch: the rule is by installed state and identity, not by role.
+	for _, tc := range []struct {
+		id     int64
+		serial string
+		state  string
+	}{{1000, "", "planned"}, {1000, "", "staged"}, {1002, "SYNTH-UNKNOWN-0003", "planned"}, {1007, "", "planned"}} {
+		p := build(tc.id, tc.serial, status(tc.state))
+		got := outcomes(p)
+		if hasCandidate(p, fleet.KindDevice, source(tc.id)) || got["record "+source(tc.id)] != (outcome{"Excluded", plan.ReasonAwaitingIdentity}) {
+			t.Fatalf("%d %s: %+v", tc.id, tc.state, got["record "+source(tc.id)])
+		}
+		claim := candidate(t, p, fleet.KindDeviceClaim, source(tc.id))
+		if claim.Action != plan.ActionCreate || field(t, claim, "expectedIdentity", "serial") != nil || field(t, claim, "expectedIdentity", "model") == nil || field(t, claim, "placement", "scope") == nil {
+			t.Fatalf("%d %s: claim %s %v", tc.id, tc.state, claim.Action, spec(claim))
+		}
+		for _, r := range p.Records {
+			if r.Source == source(tc.id) && !strings.Contains(r.Message, "NetBox status is "+tc.state) {
+				t.Fatalf("message %q", r.Message)
+			}
+		}
+	}
+
+	// Installed equipment without a serial is still an unidentified Device.
+	for _, state := range []*netbox.Choice{nil, status("active"), status("offline"), status("inventory")} {
+		d := candidate(t, build(1000, "", state), fleet.KindDevice, "dcim/devices/1000")
+		if field(t, d, "identity", "unidentified") != true {
+			t.Fatalf("status %+v: identity %v", state, field(t, d, "identity"))
+		}
+	}
+
+	// A reviewed chassis serial is real identity, installed or not.
+	p := build(1000, "SYNTH-CHASSIS-0001", status("planned"))
+	if d := candidate(t, p, fleet.KindDevice, "dcim/devices/1000"); field(t, d, "identity", "serial") != "SYNTH-CHASSIS-0001" || field(t, d, "identity", "unidentified") != nil {
+		t.Fatalf("identity %v", field(t, d, "identity"))
+	}
+
+	// A provider host ID keeps its own reason, whatever the status.
+	if got := outcomes(plan.Build(input(t)))["record dcim/devices/1001"]; got != (outcome{"Unresolved", plan.ReasonIdentityUnavailable}) {
+		t.Fatalf("provider-hosted: %+v", got)
+	}
+}
+
+func TestClaimOnlyDeviceGainsItsDeviceOnArrival(t *testing.T) {
+	planned := input(t)
+	d := device(planned, 1000)
+	d.Serial, d.Status = "", &netbox.Choice{Value: "planned"}
+	claim := *applied(candidate(t, plan.Build(planned), fleet.KindDeviceClaim, "dcim/devices/1000").Object.DeepCopy())
+
+	// Unchanged while it waits.
+	if got := outcomes(plan.Build(withExisting(planned, claim)))["DeviceClaim dcim/devices/1000"]; got.action != plan.ActionUnchanged {
+		t.Fatalf("waiting claim %+v", got)
+	}
+
+	// It arrives with a serial: the claim learns the serial and the Device is
+	// created against it. Fleet keeps only a claim's placement immutable.
+	arrived := plan.Build(withExisting(input(t), claim))
+	updated := candidate(t, arrived, fleet.KindDeviceClaim, "dcim/devices/1000")
+	created := candidate(t, arrived, fleet.KindDevice, "dcim/devices/1000")
+	if updated.Action != plan.ActionUpdate || field(t, updated, "expectedIdentity", "serial") != "SYNTH-CHASSIS-0001" ||
+		created.Action != plan.ActionCreate || field(t, created, "identity", "serial") != "SYNTH-CHASSIS-0001" || field(t, created, "claimRef", "name") != claim.GetName() {
+		t.Fatalf("claim %s %v device %s %v", updated.Action, spec(updated), created.Action, spec(created))
+	}
+
+	// It is installed and still has no serial: an unidentified Device, as
+	// before, against the unchanged claim.
+	in := withExisting(input(t), claim)
+	device(in, 1000).Serial = ""
+	installed := plan.Build(in)
+	if got := outcomes(installed)["DeviceClaim dcim/devices/1000"]; got.action != plan.ActionUnchanged {
+		t.Fatalf("claim %+v", got)
+	}
+	if created := candidate(t, installed, fleet.KindDevice, "dcim/devices/1000"); created.Action != plan.ActionCreate || field(t, created, "identity", "unidentified") != true {
+		t.Fatalf("device %s %v", created.Action, field(t, created, "identity"))
+	}
+
+	// A placeholder an earlier release wrote is never deleted or rewritten:
+	// it is named, and the serial that arrives later cannot replace it.
+	in = input(t)
+	device(in, 1000).Serial = ""
+	placeholder := *applied(candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000").Object.DeepCopy())
+	waiting := plan.Build(withExisting(planned, claim, placeholder))
+	for _, r := range waiting.Records {
+		if r.Source == "dcim/devices/1000" && !strings.Contains(r.Message, placeholder.GetName()+" already exists") {
+			t.Fatalf("message %q", r.Message)
+		}
+	}
+	if hasCandidate(waiting, fleet.KindDevice, "dcim/devices/1000") {
+		t.Fatal("the placeholder was planned again")
+	}
+	if got := outcomes(plan.Build(withExisting(input(t), claim, placeholder)))["Device dcim/devices/1000"]; got != (outcome{plan.ActionQuarantined, plan.ReasonImmutableChanged}) {
+		t.Fatalf("placeholder %+v", got)
 	}
 }
 

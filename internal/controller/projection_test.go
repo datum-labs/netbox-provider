@@ -106,7 +106,7 @@ func ordinaryTwoSiteFixture() (*harness, ObservePins, string) {
 	}
 	data[netbox.CollectionRacks][0]["location"] = nil
 	for _, site := range []int{1, 2} {
-		data[netbox.CollectionDevices] = append(data[netbox.CollectionDevices], map[string]any{"id": 1000 + site, "name": fmt.Sprintf("example-device-%d", site), "site": map[string]any{"id": site}, "location": nil, "rack": nil, "device_type": map[string]any{"id": 500}, "status": map[string]any{"value": "active"}})
+		data[netbox.CollectionDevices] = append(data[netbox.CollectionDevices], map[string]any{"id": float64(1000 + site), "name": fmt.Sprintf("example-device-%d", site), "site": map[string]any{"id": site}, "location": nil, "rack": nil, "device_type": map[string]any{"id": 500}, "status": map[string]any{"value": "active"}})
 	}
 	h.server = netboxtest.New(data)
 	DeferCleanup(h.server.Close)
@@ -284,6 +284,50 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(condition(h.source(), ConditionReady).Reason).To(Equal(ReasonSuspended))
 		h.r.SharedWrite = nil
 		h.r.PhysicalSourceID = ""
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()).To(HaveLen(writes))
+	})
+	It("plans only the claim of a planned device on the two-site path, and its Device once it is installed with a serial", func() {
+		startReviewedProjectionEnvironment()
+		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+		h.server.Add(netbox.CollectionDevices, map[string]any{"id": float64(1008), "name": "example-planned-device", "site": map[string]any{"id": 1}, "location": nil, "rack": map[string]any{"id": 100}, "device_type": map[string]any{"id": 500}, "serial": "", "status": map[string]any{"value": "planned", "label": "Planned"}})
+		key := plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1008"}
+		get := func(kind string) (*unstructured.Unstructured, error) {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(fleet.GVK(kind))
+			return obj, k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: plan.Name(key, kind)}, obj)
+		}
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		source := h.source()
+		Expect(condition(source, ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", source.Status.Records)
+		Expect(source.Status.Records).To(ContainElement(SatisfyAll(HaveField("Source", "dcim/devices/1008"), HaveField("Target", ""),
+			HaveField("State", api.RecordStateExcluded), HaveField("Reason", plan.ReasonAwaitingIdentity))))
+		claim, err := get(fleet.KindDeviceClaim)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = get(fleet.KindDevice)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		h.server.Set(netbox.CollectionDevices, 1008, "status", map[string]any{"value": "active", "label": "Active"})
+		h.server.Set(netbox.CollectionDevices, 1008, "serial", "SYNTH-CHASSIS-0008")
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		source = h.source()
+		Expect(condition(source, ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", source.Status.Records)
+		device, err := get(fleet.KindDevice)
+		Expect(err).NotTo(HaveOccurred())
+		serial, _, _ := unstructured.NestedString(device.Object, "spec", "identity", "serial")
+		bound, _, _ := unstructured.NestedString(device.Object, "spec", "claimRef", "name")
+		Expect(serial).To(Equal("SYNTH-CHASSIS-0008"))
+		Expect(bound).To(Equal(claim.GetName()))
+		after, err := get(fleet.KindDeviceClaim)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(after.GetUID()).To(Equal(claim.GetUID()))
+		expected, _, _ := unstructured.NestedString(after.Object, "spec", "expectedIdentity", "serial")
+		Expect(expected).To(Equal("SYNTH-CHASSIS-0008"))
+		writes := len(h.recorder.Applies())
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.recorder.Applies()).To(HaveLen(writes))

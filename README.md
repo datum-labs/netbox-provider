@@ -74,7 +74,11 @@ labels and annotations. A Device records its NetBox serial only when the
 mapping says it is a chassis serial. Otherwise it is recorded with Fleet's
 unidentified marker (datum-cloud/fleet#110), so it can be cabled but never
 enrolled as capacity. A provider-hosted server, whose serial is a provider host
-ID, gets only its DeviceClaim.
+ID, gets only its DeviceClaim. So does a device NetBox says is not installed
+yet (status `planned` or `staged`) that has no reviewed chassis serial: the
+planned slot is recorded, and its Device is created once the serial is
+recorded or the device is installed. See
+[Devices that are not installed yet](docs/architecture/design.md#devices-that-are-not-installed-yet).
 
 Review a source's plan in Observe mode first; use a dedicated NetBox account
 with a read-only token. When the plan is what you expect, opt in:

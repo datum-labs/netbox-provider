@@ -148,7 +148,7 @@ func (b *builder) breakoutLanes() map[string]breakout {
 func (b *builder) brokenOutPorts() map[string]bool {
 	out := map[string]bool{}
 	for _, cable := range b.in.Snapshot.Cables {
-		if netbox.ChoiceValue(cable.Status) == "planned" {
+		if netbox.NotInstalled(cable.Status) {
 			continue
 		}
 		for _, t := range append(append([]netbox.Termination{}, cable.ATerminations...), cable.BTerminations...) {
