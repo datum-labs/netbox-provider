@@ -579,8 +579,8 @@ func (b *builder) powerFeeds() {
 	}
 	for _, feed := range b.in.Snapshot.PowerFeeds {
 		source := TypePowerFeed + "/" + strconv.FormatInt(feed.ID, 10)
-		if netbox.ChoiceValue(feed.Status) == "planned" {
-			b.record(source, netboxv1alpha1.RecordStateExcluded, ReasonNotInstalled, "NetBox status is planned; the feed is not installed")
+		if netbox.NotInstalled(feed.Status) {
+			b.record(source, netboxv1alpha1.RecordStateExcluded, ReasonNotInstalled, "NetBox status is "+netbox.ChoiceValue(feed.Status)+"; the feed is not installed")
 			continue
 		}
 		if feed.PowerPanel == nil {
@@ -738,8 +738,8 @@ func (b *builder) cables() {
 		unresolved := func(reason, message string) {
 			b.record(source, netboxv1alpha1.RecordStateUnresolved, reason, message)
 		}
-		if netbox.ChoiceValue(cable.Status) == "planned" {
-			b.record(source, netboxv1alpha1.RecordStateExcluded, ReasonNotInstalled, "NetBox status is planned; the cable is not installed")
+		if netbox.NotInstalled(cable.Status) {
+			b.record(source, netboxv1alpha1.RecordStateExcluded, ReasonNotInstalled, "NetBox status is "+netbox.ChoiceValue(cable.Status)+"; the cable is not installed")
 			continue
 		}
 		if len(cable.ATerminations) != 1 || len(cable.BTerminations) != 1 {

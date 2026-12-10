@@ -131,6 +131,44 @@ min_over_time(netbox_provider_interim_devices[45m]) > 0
 min_over_time(netbox_provider_undelivered_cable_references[45m]) > 0
 ```
 
+## Import planned slots
+
+**Signs.** A device's row in `status.records` is `Excluded/AwaitingIdentity`,
+and its DeviceClaim is `Created`, `Unchanged` or `Updated`.
+
+**What happened.** NetBox says the device is not installed yet (status
+`planned` or `staged`) and records no reviewed chassis serial. The controller
+records the planned slot as a DeviceClaim and does not create a Device. This
+is not a fault and does not need review. The
+[design](../architecture/design.md#devices-that-are-not-installed-yet) has
+the rule.
+
+**To import a planned slot** that the mapping lists as `Excluded` because it
+is not installed:
+
+1. In the mapping, change the device from `classification: Excluded` to
+   `Physical`, with the `serialMeaning` and `placement` you would review for
+   the installed machine. Set a new `revision`.
+2. Read the plan in `Observe` mode. The claim is `Create` and the device's
+   record is `Excluded/AwaitingIdentity`. Check the placement: Fleet keeps a
+   claim's placement immutable, so a slot that may still move is better left
+   `Excluded` until its position is settled.
+3. Leave the device in NetBox as it is. When its serial is recorded, or its
+   status becomes installed, the next reconcile creates the Device against
+   the same claim. Nothing in the mapping changes at arrival.
+
+A serial recorded in NetBox before delivery creates the Device at once, with
+that serial. If the Device must not exist before the machine is on site, keep
+the device `Excluded` until then.
+
+**A placeholder Device already exists.** If the device was imported while
+planned by an earlier release, an unidentified Device is bound to the claim,
+and the record's message names it. The controller never deletes it. When a
+serial is later recorded, the Device is `Quarantined/ImmutableChanged`. Fleet
+keeps identity immutable, so the placeholder has to be removed in Fleet by
+whoever owns that inventory before the identified Device can be created;
+the next reconcile then creates it.
+
 ## Observe the shared two-site source
 
 Run this only after a reviewed image containing the command is already running.

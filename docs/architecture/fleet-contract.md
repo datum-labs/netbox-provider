@@ -61,7 +61,12 @@ a host name, and never a serial, system UUID or BMC beside it. Its claim
 expects no serial. A marked Device can be cabled but never enrolled as
 capacity. A serial reviewed as a provider host ID is the provider's record,
 not missing identity, so that Device is deferred and only its claim is
-created. envtest proves the vendored CRD admits the marker and rejects it with
+created. A device NetBox says is not installed yet, with no reviewed chassis
+serial, is deferred the same way, so no marked Device holds a planned slot's
+claim against the machine that arrives; see
+[Devices that are not installed yet](design.md#devices-that-are-not-installed-yet).
+The Device is later created against the existing claim, whose
+`expectedIdentity` Fleet lets this controller update. envtest proves the vendored CRD admits the marker and rejects it with
 a serial, without a reason, set false, or with a BMC.
 
 For a serial-only import, Fleet may also hold a system UUID owned by another
