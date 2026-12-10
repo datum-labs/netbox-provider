@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -93,7 +94,30 @@ func syntheticProfile(h *harness) {
 	h.r.PhysicalSiteID = 1
 }
 
-func ordinaryTwoSiteFixture() (*harness, ObservePins, string) {
+// exampleSite returns the NetBox rows of a synthetic site and its one rack.
+// Sites 1 and 2 and their racks 100 and 101 come from the fixture files; a
+// later site's rack is 100 plus its ID.
+func exampleSite(site int64) (map[string]any, map[string]any) {
+	return map[string]any{"id": float64(site), "name": fmt.Sprintf("Example Site %d", site), "slug": fmt.Sprintf("example-site-%d", site)},
+		map[string]any{"id": float64(100 + site), "name": fmt.Sprintf("Example Rack %02d", site), "site": map[string]any{"id": site}, "location": nil}
+}
+
+// fleetVersions returns the UID and resourceVersion of every record this
+// controller can write in the target namespace, by kind and name.
+func fleetVersions(h *harness) map[string]string {
+	versions := map[string]string{}
+	for _, kind := range fleet.WriteKinds {
+		for _, obj := range h.list(kind) {
+			versions[kind+"/"+obj.GetName()] = string(obj.GetUID()) + "@" + obj.GetResourceVersion()
+		}
+	}
+	return versions
+}
+
+// ordinaryPinnedSitesFixture imports the given sites through ordinary Create,
+// one rack and one device each, and returns pins for the same sites in the
+// reverse order, since the pinned order need not be the scope's.
+func ordinaryPinnedSitesFixture(sites ...int64) (*harness, ObservePins, string) {
 	h := newHarness()
 	data, err := netboxtest.LoadFixture()
 	Expect(err).NotTo(HaveOccurred())
@@ -105,7 +129,12 @@ func ordinaryTwoSiteFixture() (*harness, ObservePins, string) {
 		}
 	}
 	data[netbox.CollectionRacks][0]["location"] = nil
-	for _, site := range []int{1, 2} {
+	for _, site := range sites {
+		if site > 2 {
+			row, rack := exampleSite(site)
+			data[netbox.CollectionSites] = append(data[netbox.CollectionSites], row)
+			data[netbox.CollectionRacks] = append(data[netbox.CollectionRacks], rack)
+		}
 		data[netbox.CollectionDevices] = append(data[netbox.CollectionDevices], map[string]any{"id": float64(1000 + site), "name": fmt.Sprintf("example-device-%d", site), "site": map[string]any{"id": site}, "location": nil, "rack": nil, "device_type": map[string]any{"id": 500}, "status": map[string]any{"value": "active"}})
 	}
 	h.server = netboxtest.New(data)
@@ -113,7 +142,7 @@ func ordinaryTwoSiteFixture() (*harness, ObservePins, string) {
 	h.r.HTTPClient = h.server.Client()
 	h.withSourceAndToken(api.SourceModeCreate)
 	source := h.source()
-	source.Spec.Scope.SiteIDs = []int64{1, 2}
+	source.Spec.Scope.SiteIDs = sites
 	Expect(k8sClient.Update(ctx, source)).To(Succeed())
 	var mapping api.NetBoxMapping
 	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &mapping)).To(Succeed())
@@ -123,18 +152,20 @@ func ordinaryTwoSiteFixture() (*harness, ObservePins, string) {
 	Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
 	_, err = h.reconcile()
 	Expect(err).NotTo(HaveOccurred())
-	Expect(h.list(fleet.KindRack)).To(HaveLen(2))
+	Expect(h.list(fleet.KindRack)).To(HaveLen(len(sites)))
 	Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
 	Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
 	syntheticProfile(h)
-	pins := ObservePins{Source: client.ObjectKeyFromObject(source), UID: string(source.UID), System: testSystem, URL: h.server.RootURL(), Target: h.namespace, Revision: mapping.Spec.Revision, Schema: h.r.PhysicalSchemaSHA256, Sites: []int64{2, 1}}
+	pinned := slices.Clone(sites)
+	slices.Reverse(pinned)
+	pins := ObservePins{Source: client.ObjectKeyFromObject(source), UID: string(source.UID), System: testSystem, URL: h.server.RootURL(), Target: h.namespace, Revision: mapping.Spec.Revision, Schema: h.r.PhysicalSchemaSHA256, Sites: pinned}
 	return h, pins, mapping.ResourceVersion
 }
 
 var _ = Describe("qualified physical projection", func() {
 	It("stops later shared updates when suspended between two candidates", func() {
 		startReviewedProjectionEnvironment()
-		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2)
 		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
 		for _, id := range []int{100, 101} {
 			h.server.Set(netbox.CollectionRacks, id, "name", fmt.Sprintf("Example revised rack %d", id))
@@ -170,7 +201,7 @@ var _ = Describe("qualified physical projection", func() {
 
 	DescribeTable("recovers a raced shared create after suspension and restart", func(replaced bool) {
 		startReviewedProjectionEnvironment()
-		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2)
 		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
 		name := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "102"}, fleet.KindRack)
 		h.server.Add(netbox.CollectionRacks, map[string]any{"id": float64(102), "name": "Example new rack", "site": map[string]any{"id": 2}, "location": nil})
@@ -244,7 +275,7 @@ var _ = Describe("qualified physical projection", func() {
 
 	It("verifies a shared update, rejects a stale Fleet version and converges without replay", func() {
 		startReviewedProjectionEnvironment()
-		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2)
 		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
 		h.server.Set(netbox.CollectionRacks, 101, "name", "Example revised rack")
 		h.recorder.beforeApply = func(kind, name string) {
@@ -288,23 +319,27 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.recorder.Applies()).To(HaveLen(writes))
 	})
-	It("plans only the claim of a planned device on the two-site path, and its Device once it is installed with a serial", func() {
+	It("plans only the claim of a planned device in the third pinned site, and its Device once it is installed with a serial", func() {
 		startReviewedProjectionEnvironment()
-		h, pins, mappingRV := ordinaryTwoSiteFixture()
+		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2, 3)
 		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
-		h.server.Add(netbox.CollectionDevices, map[string]any{"id": float64(1008), "name": "example-planned-device", "site": map[string]any{"id": 1}, "location": nil, "rack": map[string]any{"id": 100}, "device_type": map[string]any{"id": 500}, "serial": "", "status": map[string]any{"value": "planned", "label": "Planned"}})
+		h.server.Add(netbox.CollectionDevices, map[string]any{"id": float64(1008), "name": "example-planned-device", "site": map[string]any{"id": 3}, "location": nil, "rack": map[string]any{"id": 103}, "device_type": map[string]any{"id": 500}, "serial": "", "status": map[string]any{"value": "planned", "label": "Planned"}})
 		key := plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1008"}
 		get := func(kind string) (*unstructured.Unstructured, error) {
 			obj := &unstructured.Unstructured{}
 			obj.SetGroupVersionKind(fleet.GVK(kind))
 			return obj, k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: plan.Name(key, kind)}, obj)
 		}
+		writes := len(h.recorder.Applies())
 		_, err := h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
 		source := h.source()
 		Expect(condition(source, ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", source.Status.Records)
 		Expect(source.Status.Records).To(ContainElement(SatisfyAll(HaveField("Source", "dcim/devices/1008"), HaveField("Target", ""),
 			HaveField("State", api.RecordStateExcluded), HaveField("Reason", plan.ReasonAwaitingIdentity))))
+		// A create is two applies of one record: the create, then its confirmation.
+		planned := fleet.KindDeviceClaim + "/" + plan.Name(key, fleet.KindDeviceClaim)
+		Expect(h.recorder.Applies()[writes:]).To(Equal([]string{planned, planned}), "a planned slot writes its claim and nothing else")
 		claim, err := get(fleet.KindDeviceClaim)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = get(fleet.KindDevice)
@@ -327,22 +362,35 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(after.GetUID()).To(Equal(claim.GetUID()))
 		expected, _, _ := unstructured.NestedString(after.Object, "spec", "expectedIdentity", "serial")
 		Expect(expected).To(Equal("SYNTH-CHASSIS-0008"))
-		writes := len(h.recorder.Applies())
+		writes = len(h.recorder.Applies())
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.recorder.Applies()).To(HaveLen(writes))
 	})
-	It("observes both sites of an ordinary Create source without marking the other site's records missing", func() {
-		h, pins, _ := ordinaryTwoSiteFixture()
+	It("observes three pinned sites of an ordinary Create source without marking another site's records missing", func() {
+		h, pins, _ := ordinaryPinnedSitesFixture(1, 2, 3)
 		before := h.source()
 		writes := len(h.recorder.Applies())
+		fleetBefore := fleetVersions(h)
 		observe := func() (ObserveSummary, error) {
 			return observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		}
+		retained := func() []string {
+			observation, err := readShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), nil)
+			Expect(err).NotTo(HaveOccurred())
+			var sources []string
+			for _, record := range plan.Build(observation.input).Retained {
+				sources = append(sources, record.Source)
+			}
+			return sources
 		}
 		result, err := observe()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Retained).To(BeZero())
-		Expect(result.Unchanged).To(BeNumerically(">=", 4))
+		Expect(result.Creates).To(BeZero())
+		Expect(result.Updates).To(BeZero())
+		Expect(result.Unchanged).To(Equal(len(fleetBefore)), "every record of all three sites is read")
+		Expect(result.Unchanged).To(BeNumerically(">=", 5))
 		h.server.Set(netbox.CollectionRacks, 101, "name", "Example revised rack")
 		result, err = observe()
 		Expect(err).NotTo(HaveOccurred())
@@ -351,26 +399,186 @@ var _ = Describe("qualified physical projection", func() {
 		for _, rack := range h.list(fleet.KindRack) {
 			Expect(rack.Object["spec"]).NotTo(HaveKeyWithValue("displayName", "Example revised rack"))
 		}
-		h.server.Remove(netbox.CollectionRacks, 100)
+		h.server.Remove(netbox.CollectionRacks, 103)
 		result, err = observe()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Retained).To(Equal(1))
-		Expect(h.list(fleet.KindRack)).To(HaveLen(2))
-		h.server.Add(netbox.CollectionRacks, map[string]any{"id": 101, "site": map[string]any{"id": 1}, "location": nil})
+		Expect(retained()).To(Equal([]string{plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "103"}.String()}), "only the record removed from the third site is retained")
+		Expect(h.list(fleet.KindRack)).To(HaveLen(3))
+		Expect(fleetVersions(h)).To(Equal(fleetBefore), "a record missing from one site deletes and changes nothing")
+		// Rack 101 is in site 2; a second row with its ID in site 3 is one
+		// local ID claimed by two partitions.
+		h.server.Add(netbox.CollectionRacks, map[string]any{"id": 101, "site": map[string]any{"id": 3}, "location": nil})
 		result, err = observe()
-		Expect(err).To(MatchError("two-site source observation incomplete"))
+		Expect(err).To(MatchError("pinned-site source observation incomplete"))
 		Expect(result).To(BeZero())
-		pins.Sites = []int64{1, 1}
+		pins.Sites = []int64{1, 1, 2}
 		_, err = observe()
 		Expect(err).To(MatchError("source unavailable or outside pinned scope"))
 		Expect(h.source().ResourceVersion).To(Equal(before.ResourceVersion))
 		Expect(h.recorder.Applies()).To(HaveLen(writes))
+		Expect(fleetVersions(h)).To(Equal(fleetBefore))
 	})
-	It("reads the addresses on the mapping's BMC interfaces for both sites", func() {
-		h, pins, _ := ordinaryTwoSiteFixture()
+	It("holds a source whose pinned sites are not exactly its scope, and writes nothing", func() {
+		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2, 3)
+		reviewed := slices.Clone(pins.Sites)
+		_, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		Expect(err).NotTo(HaveOccurred(), "the pins that match the scope are readable")
+		// A row that would be an update if any of these pins were accepted.
+		h.server.Set(netbox.CollectionRacks, 103, "name", "Example revised rack")
+		writes := len(h.recorder.Applies())
+		fleetBefore := fleetVersions(h)
+		held := func(scope, pinned []int64, why string) {
+			source := h.source()
+			if !slices.Equal(source.Spec.Scope.SiteIDs, scope) {
+				source.Spec.Scope.SiteIDs = scope
+				Expect(k8sClient.Update(ctx, source)).To(Succeed())
+			}
+			pins.Sites = pinned
+			_, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+			Expect(err).To(MatchError("source unavailable or outside pinned scope"), why)
+			// Only the sites differ: the generation and mapping version are current.
+			h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+			_, err = h.reconcile()
+			Expect(err).NotTo(HaveOccurred(), why)
+			applied := condition(h.source(), ConditionApplied)
+			Expect(applied.Status).To(Equal(metav1.ConditionUnknown), why)
+			Expect(applied.Message).To(Equal("shared write authority does not match source"), why)
+			Expect(h.recorder.Applies()).To(HaveLen(writes), why)
+			Expect(fleetVersions(h)).To(Equal(fleetBefore), why)
+		}
+		held([]int64{1, 2, 3}, []int64{1, 2}, "the scope has a site the pins lack")
+		held([]int64{1, 2, 3}, []int64{1, 2, 2}, "a repeated pin is not the missing site")
+		held([]int64{1, 2, 3}, []int64{1, 2, 4}, "a pinned site outside the scope")
+		held([]int64{1, 2, 3}, []int64{1, 2, 0}, "a site ID that is not positive")
+		held([]int64{1, 2, 3}, nil, "no pinned site")
+		held([]int64{1, 2}, []int64{1, 2, 3}, "the pins have a site the scope lacks")
+		held(nil, nil, "an unscoped source with no pinned site")
+		held(nil, reviewed, "an unscoped source")
+
+		source := h.source()
+		source.Spec.Scope.SiteIDs = []int64{2, 3, 1}
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		pins.Sites = reviewed
+		result, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		Expect(err).NotTo(HaveOccurred(), "the same sites in another order match")
+		Expect(result.Updates).To(Equal(1))
+		Expect(h.recorder.Applies()).To(HaveLen(writes))
+	})
+	It("adds a third site to a converged source: holds every site until re-pinned, then creates only the new site's records and shares the catalog", func() {
+		startReviewedProjectionEnvironment()
+		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2)
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		source := h.source()
+		Expect(condition(source, ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", source.Status.Records)
+		Expect(source.Status.Plan).NotTo(BeNil())
+		planBefore := *source.Status.Plan
+		Expect(planBefore.RetainedMissingSource).To(BeZero())
+		fleetBefore := fleetVersions(h)
+		writes := len(h.recorder.Applies())
+		unchanged := func(why string) {
+			Expect(h.recorder.Applies()).To(HaveLen(writes), why)
+			Expect(fleetVersions(h)).To(Equal(fleetBefore), why)
+			Expect(*h.source().Status.Plan).To(Equal(planBefore), why)
+		}
+
+		// The new site exists in NetBox before anything names it. Device
+		// 1013 uses the type site 1 already uses; 1014 and 1015 share a type
+		// no other site uses.
+		row, rack := exampleSite(3)
+		h.server.Add(netbox.CollectionSites, row)
+		h.server.Add(netbox.CollectionRacks, rack)
+		for id, deviceType := range map[int]int{1013: 500, 1014: 503, 1015: 503} {
+			h.server.Add(netbox.CollectionDevices, map[string]any{"id": float64(id), "name": fmt.Sprintf("example-device-%d", id), "site": map[string]any{"id": 3}, "location": nil, "rack": map[string]any{"id": 103}, "device_type": map[string]any{"id": deviceType}, "serial": fmt.Sprintf("SYNTH-CHASSIS-%d", id), "status": map[string]any{"value": "active"}})
+		}
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied))
+		unchanged("a site outside the scope is not read")
+
+		// One mapping change: the facility entry, the per-device entries and
+		// a new revision. The site joins the scope after it.
+		var mapping api.NetBoxMapping
+		Expect(k8sClient.Get(ctx, pins.Source, &mapping)).To(Succeed())
+		mapping.Spec.Revision = "example-reviewed-2"
+		mapping.Spec.Facilities = append(mapping.Spec.Facilities, api.FacilityMapping{SourceType: api.PremisesSourceSite, SourceID: 3, FacilityRef: api.LocalObjectReference{Name: testFacility}})
+		for _, id := range []int64{1013, 1014, 1015} {
+			mapping.Spec.Devices = append(mapping.Spec.Devices, api.DeviceMapping{ID: id, Classification: api.DeviceClassificationPhysical, SerialMeaning: api.SerialMeaningChassis, Placement: api.PlacementScopeRackMembership})
+		}
+		Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
+
+		// A change in an existing site is held with the rest.
+		h.server.Set(netbox.CollectionRacks, 100, "name", "Example revised rack")
+		heldFor := func(message, why string) {
+			_, err := h.reconcile()
+			Expect(err).NotTo(HaveOccurred(), why)
+			applied := condition(h.source(), ConditionApplied)
+			Expect(applied.Status).To(Equal(metav1.ConditionUnknown), why)
+			Expect(applied.Message).To(ContainSubstring(message), why)
+			unchanged(why)
+		}
+		heldFor("mapping or credentials unqualified", "the mapping edit alone holds the source")
+		source = h.source()
+		source.Spec.Scope.SiteIDs = []int64{1, 2, 3}
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		source = h.source()
+		heldFor("authority does not match", "the old pins no longer cover the scope")
+		_, err = observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		Expect(err).To(MatchError("source unavailable or outside pinned scope"))
+		h.r.SharedWrite.Sites = []int64{1, 2, 3}
+		heldFor("authority does not match", "the sites alone are not the reviewed generation")
+		h.r.SharedWrite.Generation = source.Generation
+		heldFor("mapping or credentials unqualified", "the sites and generation alone are not the reviewed mapping revision")
+		h.r.SharedWrite.Revision = mapping.Spec.Revision
+		heldFor("requalify", "the reviewed mapping version is still the old one")
+		h.server.Set(netbox.CollectionRacks, 100, "name", "Example Rack 01")
+
+		// Observe with every site and the new revision, then re-pin.
+		pins = h.r.SharedWrite.ObservePins
+		name := func(sourceType, id, kind string) string {
+			return kind + "/" + plan.Name(plan.SourceKey{Source: testSystem, Type: sourceType, ID: id}, kind)
+		}
+		created := []string{name(plan.TypeRack, "103", fleet.KindRack), name(plan.TypeDeviceType, "503", fleet.KindDeviceType)}
+		for _, id := range []string{"1013", "1014", "1015"} {
+			created = append(created, name(plan.TypeDevice, id, fleet.KindDeviceClaim), name(plan.TypeDevice, id, fleet.KindDevice))
+		}
+		summary, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(summary.Creates).To(Equal(len(created)))
+		Expect(summary.Updates).To(BeZero())
+		Expect(summary.Retained).To(BeZero())
+		unchanged("Observe writes nothing")
+		h.r.SharedWrite.MappingRV = mapping.ResourceVersion
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		source = h.source()
+		Expect(condition(source, ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", source.Status.Records)
+		// A create is two applies of one record: the create, then its confirmation.
+		Expect(h.recorder.Applies()[writes:]).To(ConsistOf(slices.Concat(created, created)), "only the new site's records are written, each created once")
+		Expect(source.Status.Plan.RetainedMissingSource).To(BeZero())
+		after := fleetVersions(h)
+		for key, version := range fleetBefore {
+			Expect(after).To(HaveKeyWithValue(key, version), "a record of an existing site or of the shared catalog is untouched")
+		}
+		Expect(after).To(HaveLen(len(fleetBefore) + len(created)))
+		Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1), "the manufacturer the new site shares is not duplicated")
+		Expect(h.list(fleet.KindDeviceType)).To(HaveLen(2), "the type site 1 uses is shared; the type only site 3 uses is created once")
+		Expect(after).To(HaveKey(name(plan.TypeDeviceType, "500", fleet.KindDeviceType)))
+		Expect(after).To(HaveKey(name(plan.TypeManufacturer, "50", fleet.KindManufacturer)))
+		writes = len(h.recorder.Applies())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied))
+		Expect(h.recorder.Applies()).To(HaveLen(writes), "the next reconcile writes nothing")
+		Expect(fleetVersions(h)).To(Equal(after))
+	})
+	It("reads the addresses on the mapping's BMC interfaces for every pinned site", func() {
+		h, pins, _ := ordinaryPinnedSitesFixture(1, 2, 3)
 		// As NetBox does, return an interface for the site of its device.
 		h.server.ScopeThroughDevices()
-		for _, site := range []int{1, 2} {
+		for _, site := range []int{1, 2, 3} {
 			h.server.Add(netbox.CollectionInterfaces, map[string]any{
 				"id": 2090 + site, "device": map[string]any{"id": 1000 + site}, "name": "bmc0", "type": map[string]any{"value": "1000base-t"},
 			})
@@ -393,7 +601,7 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(k8sClient.Get(ctx, pins.Source, &mapping)).To(Succeed())
 		mapping.Spec.BMC.InterfaceNames = []string{"bmc0"}
 		Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
-		Expect(addresses()).To(Equal([]int64{9101, 9102}))
+		Expect(addresses()).To(ConsistOf(int64(9101), int64(9102), int64(9103)))
 	})
 
 	It("uses the live reader, compares Observe and Create, preserves sibling ownership and converges", func() {

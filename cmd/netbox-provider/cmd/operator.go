@@ -27,6 +27,7 @@ import (
 	"go.miloapis.com/netbox-provider/internal/config"
 	"go.miloapis.com/netbox-provider/internal/controller"
 	"go.miloapis.com/netbox-provider/internal/fleet"
+	"go.miloapis.com/netbox-provider/internal/netbox"
 )
 
 var (
@@ -149,12 +150,9 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 			default:
 				return fmt.Errorf("unsupported physical Fleet schema mode")
 			}
-			var shared *controller.SharedWrite
-			if profile := serverConfig.Fleet.SharedPhysicalWrite; profile != nil {
-				if leaderElectionNamespace == "" || watchNamespace == "" || profile.Namespace != watchNamespace || projectSchema == nil || serverConfig.Fleet.PhysicalSourceID != "" || profile.Name == "" || profile.SourceID == "" {
-					return fmt.Errorf("sharedPhysicalWrite requires the watched source, existing leader election, project OpenAPI and no single-site profile")
-				}
-				shared = &controller.SharedWrite{ObservePins: controller.ObservePins{Source: client.ObjectKey{Namespace: profile.Namespace, Name: profile.Name}, UID: profile.UID, System: profile.SourceID, URL: profile.URL, Target: profile.Target, Sites: profile.Sites, Revision: profile.MappingRevision, Schema: serverConfig.Fleet.PhysicalSchemaSHA256}, Generation: profile.Generation, MappingRV: profile.MappingResourceVersion}
+			shared, err := sharedWrite(serverConfig.Fleet, leaderElectionNamespace, watchNamespace, projectSchema != nil)
+			if err != nil {
+				return err
 			}
 			if err = (&controller.NetBoxSourceReconciler{
 				SharedWrite:             shared,
@@ -199,4 +197,22 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 	cmd.Flags().AddGoFlagSet(zapFlags)
 
 	return cmd
+}
+
+// sharedWrite returns the shared physical write authority the configuration
+// pins, or nil when it pins none. A profile the manager could never satisfy
+// is an error, so the process fails at startup instead of holding its source
+// on every reconcile.
+func sharedWrite(fleetConfig config.FleetConfig, leaderElectionNamespace, watchNamespace string, projectOpenAPI bool) (*controller.SharedWrite, error) {
+	profile := fleetConfig.SharedPhysicalWrite
+	if profile == nil {
+		return nil, nil
+	}
+	if leaderElectionNamespace == "" || watchNamespace == "" || profile.Namespace != watchNamespace || !projectOpenAPI || fleetConfig.PhysicalSourceID != "" || profile.Name == "" || profile.SourceID == "" {
+		return nil, fmt.Errorf("sharedPhysicalWrite requires the watched source, existing leader election, project OpenAPI and no single-site profile")
+	}
+	if !netbox.ValidPinnedSites(profile.Sites) {
+		return nil, fmt.Errorf("sharedPhysicalWrite sites must list 1 to %d positive site IDs, each once", netbox.MaxPinnedSites)
+	}
+	return &controller.SharedWrite{ObservePins: controller.ObservePins{Source: client.ObjectKey{Namespace: profile.Namespace, Name: profile.Name}, UID: profile.UID, System: profile.SourceID, URL: profile.URL, Target: profile.Target, Sites: profile.Sites, Revision: profile.MappingRevision, Schema: fleetConfig.PhysicalSchemaSHA256}, Generation: profile.Generation, MappingRV: profile.MappingResourceVersion}, nil
 }

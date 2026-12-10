@@ -102,7 +102,7 @@ func New(data map[string][]map[string]any) *Server {
 
 // ScopeThroughDevices makes site_id select a component by its device's site
 // and a cable by the sites of the devices its ends are on, as NetBox does, so
-// a two-site read sees each component and cable once. Without it, the
+// a read of several sites sees each component and cable once. Without it, the
 // fixtures' rule applies: every component and cable is in scope.
 func (s *Server) ScopeThroughDevices() {
 	s.mu.Lock()

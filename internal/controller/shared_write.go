@@ -59,7 +59,7 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 	r.summarize(source, result)
 	source.Status.LastObservation = &api.ObservationSummary{SnapshotDigest: input.Snapshot.Digest(), ObservedAt: metav1.NewTime(input.Snapshot.ObservedAt), MappingRevision: pins.Revision, Counts: input.Snapshot.Counts()}
 	for _, kind := range []string{ConditionConfigurationResolved, ConditionSourceObserved, ConditionFleetObserved} {
-		set(kind, metav1.ConditionTrue, ReasonObserved, "complete qualified two-site observation")
+		set(kind, metav1.ConditionTrue, ReasonObserved, "complete qualified pinned-site observation")
 	}
 	guard := func() bool {
 		var current api.NetBoxSource

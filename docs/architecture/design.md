@@ -779,7 +779,8 @@ fixed budget.
 | Identity collisions are quarantined | Serial, system UUID, asset tag, provider host ID, or provider host ID versus serial matching another Device | `quarantines an identity collision`, `TestIdentityCollisionsAreQuarantined` |
 | No duplicate of a source already labelled under another name | `Quarantined/SourceAlreadyRecorded` | `TestSourceLabelledUnderAnotherNameIsNotDuplicated` |
 | No invented identity | A Device without a reviewed chassis serial carries the unidentified marker, never a serial; a provider-hosted server is `Unresolved/IdentityUnavailable` with its claim still created | `records a device without a chassis serial as unidentified`, `TestDeviceWithoutSerialIsRecordedAsUnidentified`, `admits the unidentified marker only without serial, system UUID or BMC` |
-| A planned slot has no placeholder Device | A device NetBox marks `planned` or `staged` with no reviewed chassis serial is `Excluded/AwaitingIdentity` with its claim still created; its Device is created on arrival against that claim | `TestDeviceNotInstalledWithoutIdentityIsClaimOnly`, `TestClaimOnlyDeviceGainsItsDeviceOnArrival`, `plans only the claim of a device that is not installed and has no serial, and its Device on arrival`, `plans only the claim of a planned device on the two-site path, and its Device once it is installed with a serial` |
+| A planned slot has no placeholder Device | A device NetBox marks `planned` or `staged` with no reviewed chassis serial is `Excluded/AwaitingIdentity` with its claim still created; its Device is created on arrival against that claim | `TestDeviceNotInstalledWithoutIdentityIsClaimOnly`, `TestClaimOnlyDeviceGainsItsDeviceOnArrival`, `plans only the claim of a device that is not installed and has no serial, and its Device on arrival`, `plans only the claim of a planned device in the third pinned site, and its Device once it is installed with a serial` |
+| One source reads every pinned site, in one plan | The shared physical path reads 1 to 64 pinned sites, which must be exactly the sites of `spec.scope.siteIDs`; each site is qualified on its own and one failure fails the whole read; a scope and pins that differ hold the source with no write; the manager refuses to start on an empty or repeated site list | `TestObserveSitesReadsEveryPinnedSiteAndTheCatalogOnce`, `TestObserveSitesRejectsAnInvalidSiteList`, `TestSharedWriteProfileIsCheckedAtStartup`, `observes three pinned sites of an ordinary Create source without marking another site's records missing`, `holds a source whose pinned sites are not exactly its scope, and writes nothing`, `adds a third site to a converged source: holds every site until re-pinned, then creates only the new site's records and shares the catalog` |
 | Claim and device stay together; dependents of blocked records are blocked | Fixed-point propagation in the plan; skipped dependents at apply time | plan and reconcile specs |
 | Never delete on omission | No delete code path; missing sources are reported `RetainedMissingSource` | `never deletes records whose source disappears`, `TestOmittedSourceRecordsAreRetained` |
 | A rejected token is not retried quickly | `401`/`403` is `TokenRejected` with a requeue of at least an hour; status writes do not trigger reconciles; a Secret event that leaves the token unchanged does not resend it | `does not retry a rejected token for at least an hour`, `is not sent again for the same generation until its retry time, and a new token is`, `does not resend a rejected token when the Secret changes but its token does not`, `TestErrorsNeverReturnPartialRecordsOrBodies` |
@@ -790,6 +791,30 @@ fixed budget.
 Deleting a NetBoxSource leaves every Fleet record in place; there is no
 finalizer. Two sources must not share a `sourceID` unless they read the same
 NetBox instance: same names with different content are quarantined, not merged.
+
+**A new site joins the existing source; it does not get its own.** The shared
+physical path was first written for exactly two sites. That number came from
+the first deployment, not from the design: each site is already read and
+qualified on its own, and the plan is already built once for the whole
+namespace. It now takes 1 to 64 pinned sites, the most a source scope holds.
+One site is allowed so a source can start with one and grow.
+
+A second NetBoxSource per site was rejected. Every record name is derived
+from the `sourceID`, the NetBox collection and the NetBox ID, and a name
+never changes. A second source with its own `sourceID` would name the
+manufacturers and device types both sites share a second time, so the
+catalog would fork into duplicates or quarantined records, and its racks,
+claims and devices would carry names that cannot later be merged into the
+first source without deleting and recreating them, which this controller
+never does. A second source with the same `sourceID` would instead see the
+other source's records as missing from NetBox, and identity collisions and
+dependencies would no longer be checked across sites.
+
+The cost of one source is coupling. All pinned sites share one plan and one
+authority, so a scope, mapping or generation that no longer matches the pins
+holds every site until it is reviewed and pinned again, and a row in one site
+that fails qualification fails the read for all of them. The
+[runbook](../operations/runbook.md#add-a-site) has the procedure.
 
 ## NetBox reader
 
