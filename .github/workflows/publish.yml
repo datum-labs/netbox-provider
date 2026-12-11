@@ -2,8 +2,12 @@ name: Publish netbox-provider artifacts
 
 on:
   push:
-  release:
-    types: [published]
+    branches: [main]
+    tags: ['v*']
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   publish-container-image:

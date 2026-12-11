@@ -69,6 +69,12 @@ environment-owned ConfigMap, Milo kubeconfig, token Secrets, NetBoxSources and
 NetBoxMappings described in [config/README.md](config/README.md). Fleet records
 are written through Milo IAM in the provider project, never local RBAC.
 
+Each merge to `main` publishes the image and bundle as
+`v0.0.0-main-<commit date>`. A release is a `v*` tag with a GitHub Release, and
+publishes both as that version. Each release names the Fleet release whose
+inventory schema it is pinned to ([test/fleet](test/fleet/README.md)); run it
+against that Fleet release. No other branch publishes.
+
 Records carry only physical facts; the link to NetBox is in this controller's
 labels and annotations. A Device records its NetBox serial only when the
 mapping says it is a chassis serial. Otherwise it is recorded with Fleet's

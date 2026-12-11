@@ -74,12 +74,10 @@ var _ = AfterSuite(func() {
 })
 
 // preserveDeviceStatus keeps unknown fields under Device.status. The vendored
-// CRD enables Device's status subresource but declares status as an empty
-// object, so the API server would prune anything a status writer sends. Fleet
-// discovery (datum-cloud/fleet#130) will declare its status schema; until
-// then, preserving unknown fields stands in for it, so the envtests can show
-// that a status another writer filled survives this controller's applies.
-// The vendored file itself stays verbatim.
+// CRD declares only the status fields BMC discovery writes, so the API server
+// would prune any other field a status writer sends. Preserving unknown fields
+// lets the envtests show that a status another writer filled survives this
+// controller's applies. The vendored file itself stays verbatim.
 func preserveDeviceStatus(crds []*apiextensionsv1.CustomResourceDefinition) {
 	found := false
 	for _, crd := range crds {

@@ -397,6 +397,9 @@ spec:
                     x-kubernetes-validations:
                     - rule: isURL(self) && self.matches('^https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?/?$') && url(self).getHostname() != ''
                       message: bmc.endpoint must be an https host and optional port, with no credentials, path, query, or fragment
+                    - rule: (oldSelf.hasValue() && oldSelf.value() == self) || (self.matches('^https://(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}:[1-9][0-9]{0,4}/?$') && int(url(self).getPort()) <= 65535)
+                      optionalOldSelf: true
+                      message: bmc.endpoint must be https://IPv4:port, the only form BMC discovery contacts
               interfaces:
                 type: array
                 maxItems: 32

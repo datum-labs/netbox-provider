@@ -9,13 +9,14 @@ import (
 	"io"
 	"os"
 
-	jsonpatch "github.com/evanphx/json-patch/v5"
 	extensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder"
 	kubeYaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/kube-openapi/pkg/spec3"
-	"sigs.k8s.io/yaml"
 )
+
+const manifestPath = "../crds/fleet.datumapis.com.yaml"
+const manifestDigest = "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"
 
 func input(name, digest string) []byte {
 	data, err := os.ReadFile(name)
@@ -29,16 +30,7 @@ func input(name, digest string) []byte {
 }
 
 func publishedSchema() *spec3.OpenAPI {
-	manifest := input("fleet.datumapis.com.yaml", "136909d0138c8552046dfbd4ab70f9ccb3488b7b561cffcc30daeaa0569c2166")
-	overlay := input("device-uuid-transition.patch.yaml", "6a6edbb624e83f1fd6f961d7071dbc579e8484efa9ab6ab06a365c3e952c7dd6")
-	var config struct{ Patch string }
-	if err := yaml.Unmarshal(overlay, &config); err != nil {
-		panic(err)
-	}
-	patch, err := jsonpatch.DecodePatch([]byte(config.Patch))
-	if err != nil {
-		panic(err)
-	}
+	manifest := input(manifestPath, manifestDigest)
 	decoder := kubeYaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	var documents []*spec3.OpenAPI
 	for {
@@ -55,15 +47,7 @@ func publishedSchema() *spec3.OpenAPI {
 			panic(err)
 		}
 		switch crd.Name {
-		case "devices.fleet.datumapis.com":
-			patched, err := patch.Apply(raw)
-			if err != nil {
-				panic(err)
-			}
-			if err := json.Unmarshal(patched, &crd); err != nil {
-				panic(err)
-			}
-		case "cables.fleet.datumapis.com", "powerfeeds.fleet.datumapis.com":
+		case "devices.fleet.datumapis.com", "cables.fleet.datumapis.com", "powerfeeds.fleet.datumapis.com":
 		default:
 			continue
 		}
