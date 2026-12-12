@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 
+	jsonpatch "github.com/evanphx/json-patch/v5"
 	extensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder"
 	kubeYaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -17,6 +19,8 @@ import (
 
 const manifestPath = "../crds/fleet.datumapis.com.yaml"
 const manifestDigest = "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"
+const uuidCompletionPath = "device-uuid-completion.patch.json"
+const uuidCompletionDigest = "225e66c230c7c875757892da4823b88d0d59f5078de2bba7c1a2a4814993844c"
 
 func input(name, digest string) []byte {
 	data, err := os.ReadFile(name)
@@ -29,7 +33,7 @@ func input(name, digest string) []byte {
 	return data
 }
 
-func publishedSchema() *spec3.OpenAPI {
+func publishedSchema(devicePatch jsonpatch.Patch) *spec3.OpenAPI {
 	manifest := input(manifestPath, manifestDigest)
 	decoder := kubeYaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	var documents []*spec3.OpenAPI
@@ -45,6 +49,16 @@ func publishedSchema() *spec3.OpenAPI {
 		var crd extensions.CustomResourceDefinition
 		if err := json.Unmarshal(raw, &crd); err != nil {
 			panic(err)
+		}
+		if devicePatch != nil && crd.Name == "devices.fleet.datumapis.com" {
+			patched, err := devicePatch.Apply(raw)
+			if err != nil {
+				panic(err)
+			}
+			crd = extensions.CustomResourceDefinition{}
+			if err := json.Unmarshal(patched, &crd); err != nil {
+				panic(err)
+			}
 		}
 		switch crd.Name {
 		case "devices.fleet.datumapis.com", "cables.fleet.datumapis.com", "powerfeeds.fleet.datumapis.com":
@@ -68,8 +82,22 @@ func publishedSchema() *spec3.OpenAPI {
 	return merged
 }
 
+func uuidCompletionPatch() jsonpatch.Patch {
+	patch, err := jsonpatch.DecodePatch(input(uuidCompletionPath, uuidCompletionDigest))
+	if err != nil {
+		panic(err)
+	}
+	return patch
+}
+
 func main() {
-	if err := json.NewEncoder(os.Stdout).Encode(publishedSchema()); err != nil {
+	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
+	flag.Parse()
+	var patch jsonpatch.Patch
+	if *uuidCompletion {
+		patch = uuidCompletionPatch()
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(publishedSchema(patch)); err != nil {
 		panic(err)
 	}
 }
