@@ -31,7 +31,7 @@ The projection and staged-ownership regressions verify the file digest and insta
 
 ## Released project OpenAPI pin
 
-`fleet.ReviewedProjectSchema` is the project OpenAPI pin for the Fleet release above. The [offline publisher](openapi/publish.go) builds Fleet's published OpenAPI v3 document for Device, Cable and PowerFeed from the vendored manifest alone, after checking its SHA-256, with the upstream apiextensions OpenAPI builder this module pins (`k8s.io/apiextensions-apiserver`, selectable fields enabled). The same builder supplies the five Kubernetes metadata components. No overlay or patch is applied: the pin describes the schema the Fleet release serves, so a deployment that patches Fleet's inventory CRDs does not qualify against it.
+`fleet.ReviewedProjectSchema` is the project OpenAPI pin for the Fleet release above. The [offline publisher](openapi/publish.go) builds Fleet's published OpenAPI v3 document for Device, Cable and PowerFeed from the vendored manifest alone, after checking its SHA-256, with the upstream apiextensions OpenAPI builder this module pins (`k8s.io/apiextensions-apiserver`, selectable fields enabled). The same builder supplies the five Kubernetes metadata components. No overlay or patch is applied: the pin describes the schema the Fleet release serves. A deployment that patches Fleet's inventory CRDs does not qualify against it, with the one reviewed exception below.
 
 | Digest | Value |
 | --- | --- |
@@ -39,8 +39,19 @@ The projection and staged-ownership regressions verify the file digest and insta
 | Inventory components | `e86fc89967569bad74abe64e2495eded308c829b5de773a8f868d3d215432948` |
 | Metadata components | `af3230fdcd460d542a2a300e92e8bc110de9c7fd9f43391445007c8f8f7eef2b` |
 
+### UUID completion pin
+
+`fleet.UUIDCompletionProjectSchema` covers the same release with one patch to the Device CRD, [`device-uuid-completion.patch.json`](openapi/device-uuid-completion.patch.json). The patch lets a Device that has a serial and no system UUID gain that UUID once, with every other identity field unchanged. A deployment that applies exactly this patch names this pin. The publisher checks the patch's SHA-256 before applying it.
+
+| Digest | Value |
+| --- | --- |
+| Patch file | `225e66c230c7c875757892da4823b88d0d59f5078de2bba7c1a2a4814993844c` |
+| Combined (`UUIDCompletionProjectSchema`) | `35f985b50498c1403d10af1b7d6b40d36d0f63188a1543d66a7711353b545da8` |
+| Inventory components | `6a0ef525f16ec14a5c49082bd341ea830531654889e5560f3f1912edc3fe96b1` |
+| Metadata components | Same as the release |
+
 The reproduction matches a server only when that server builds OpenAPI with the same apiextensions and kube-openapi versions. Before enabling writes against a Fleet deployment, run `netbox-provider check-schema-access --project-openapi-v3` there; a failure names whether the inventory or the metadata components differ.
 
-From the provider root, run `go test -count=1 ./test/fleet/openapi`. To inspect the source-built JSON, run `(cd test/fleet/openapi && go run .)`. Neither command contacts a cluster. The test exercises the actual qualifier and rejects the candidate pin and single-component description drift.
+From the provider root, run `go test -count=1 ./test/fleet/openapi`. To inspect the source-built JSON, run `(cd test/fleet/openapi && go run .)`, adding `-uuid-completion` for the patched document. None of these commands contacts a cluster. The test exercises the actual qualifier against both documents and rejects the other pin, the candidate pin and single-component description drift.
 
-To move to a later Fleet release, re-vendor the CRD and update together: the table above, `manifestDigest` in the publisher, `vendoredFleetCRDDigest` in `internal/controller/admission_test.go`, and the three digests here and in `internal/fleet/project_schema.go`.
+To move to a later Fleet release, re-vendor the CRD and update together: the table above, `manifestDigest` in the publisher, `vendoredFleetCRDDigest` in `internal/controller/admission_test.go`, and the digests here, for both pins, and in `internal/fleet/project_schema.go`.
