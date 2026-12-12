@@ -196,9 +196,9 @@ a terminal error.
 Fleet records carry no authorship or source fields: who wrote a record comes
 from Milo audit logs, and when from `metadata.creationTimestamp`. The link to
 NetBox is only this controller's metadata. The three labels identify the
-NetBox record; annotations record the snapshot digest, mapping revision and
-observation time. No separate reference string is written, because nothing
-would read it. Example:
+NetBox record; annotations record the snapshot digest, mapping revision,
+observation time and the NetBox name as `kubernetes.io/display-name`. No
+separate reference string is written, because nothing would read it. Example:
 
 ```yaml
 metadata:
@@ -211,6 +211,7 @@ metadata:
     netbox.miloapis.com/snapshot-digest: sha256:...
     netbox.miloapis.com/mapping-revision: example-reviewed-1
     netbox.miloapis.com/observed-at: "2026-01-02T03:04:05Z"
+    kubernetes.io/display-name: example-server-a
 spec:
   claimRef: {name: netbox-...}
   identity: {manufacturer: Example Vendor, model: Example 1U Server, serial: SYNTH-CHASSIS-0001}
@@ -686,9 +687,10 @@ A claim and its Device move together: if either is blocked, the other is not
 written either.
 
 **Steady state makes no apply calls.** Each written record carries the
-`netbox.miloapis.com/applied-digest` annotation, the sha256 of the labels and
-spec last applied. A record is `Unchanged`, and is not sent, when that digest
-matches the plan's and every planned spec value is present and equal. The
+`netbox.miloapis.com/applied-digest` annotation, the sha256 of the labels,
+spec and `kubernetes.io/display-name` annotation last applied. A record is
+`Unchanged`, and is not sent, when that digest matches the plan's and every
+planned spec value is present and equal. The
 digest catches fields this controller stopped mapping, whose removal needs an
 apply; the value check catches drift. Applying anyway would be a no-op, but it
 would cost one request per record each interval and refresh the observation

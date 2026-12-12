@@ -619,7 +619,7 @@ func (b *builder) powerFeeds() {
 			spec.RackRef = &fleet.LocalReference{Name: rack.Name}
 			deps = append(deps, rack.Key())
 		}
-		b.feedByID[feed.ID] = b.add(fleet.KindPowerFeed, source, spec, ref, deps...)
+		b.feedByID[feed.ID] = b.add(fleet.KindPowerFeed, source, feed.Name, spec, ref, deps...)
 	}
 }
 
@@ -642,10 +642,11 @@ func supply(feed netbox.PowerFeed) *fleet.PowerSupply {
 
 // endpoint is one resolved cable end.
 type endpoint struct {
-	end  fleet.CableEndpoint
-	typ  string
-	dep  string
-	feed bool
+	end   fleet.CableEndpoint
+	typ   string
+	dep   string
+	feed  bool
+	label string
 }
 
 // cableEnd resolves a termination to a planned Device component or PowerFeed.
@@ -660,10 +661,11 @@ func (b *builder) cableEnd(t netbox.Termination) (endpoint, string, string) {
 			return endpoint{}, ReasonEndpointUnavailable, fmt.Sprintf("power feed %d is not planned", t.ObjectID)
 		}
 		return endpoint{
-			end:  fleet.CableEndpoint{PowerFeedRef: &fleet.LocalReference{Name: feed.Name}, ComponentID: feedOutput, Position: 1},
-			typ:  fleet.ComponentPowerOutlet,
-			dep:  feed.Key(),
-			feed: true,
+			end:   fleet.CableEndpoint{PowerFeedRef: &fleet.LocalReference{Name: feed.Name}, ComponentID: feedOutput, Position: 1},
+			typ:   fleet.ComponentPowerOutlet,
+			dep:   feed.Key(),
+			feed:  true,
+			label: recordLabel(feed),
 		}, "", ""
 	}
 	collection, ok := terminationCollections[t.ObjectType]
@@ -693,9 +695,10 @@ func (b *builder) cableEnd(t netbox.Termination) (endpoint, string, string) {
 		return endpoint{}, ReasonMultiPosition, key + " has several positions; lanes are never inferred"
 	}
 	return endpoint{
-		end: fleet.CableEndpoint{DeviceRef: &fleet.LocalReference{Name: device.Name}, ComponentID: c.component.ID, Position: 1, BreakoutLane: lane},
-		typ: c.component.Type,
-		dep: device.Key(),
+		end:   fleet.CableEndpoint{DeviceRef: &fleet.LocalReference{Name: device.Name}, ComponentID: c.component.ID, Position: 1, BreakoutLane: lane},
+		typ:   c.component.Type,
+		dep:   device.Key(),
+		label: portLabel(recordLabel(device), c.component.Name, lane),
 	}, "", ""
 }
 
@@ -771,6 +774,31 @@ func (b *builder) cables() {
 		if z.dep != a.dep {
 			deps = append(deps, z.dep)
 		}
-		b.add(fleet.KindCable, source, spec, ref, deps...)
+		b.add(fleet.KindCable, source, cableDisplay(cable.Label, a, z), spec, ref, deps...)
 	}
+}
+
+func recordLabel(c *Candidate) string {
+	if c.Object == nil {
+		return c.Name
+	}
+	if name := c.Object.GetAnnotations()[AnnotationDisplayName]; name != "" {
+		return name
+	}
+	return c.Name
+}
+
+func portLabel(device, port string, lane *int32) string {
+	label := device + ":" + port
+	if lane != nil {
+		label += fmt.Sprintf(" lane %d", *lane)
+	}
+	return label
+}
+
+func cableDisplay(label string, a, z endpoint) string {
+	if strings.TrimSpace(label) != "" {
+		return label
+	}
+	return a.label + " ↔ " + z.label
 }

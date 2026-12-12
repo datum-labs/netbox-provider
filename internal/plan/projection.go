@@ -162,7 +162,7 @@ func projectionOwnership(current *unstructured.Unstructured) (map[string]any, []
 				}
 			}
 			for field := range asMap(metadata["f:annotations"]) {
-				if !slices.Contains([]string{".", "f:" + AnnotationSnapshotDigest, "f:" + AnnotationMappingRevision, "f:" + AnnotationObservedAt, "f:" + AnnotationAppliedDigest}, field) {
+				if !slices.Contains([]string{".", "f:" + AnnotationSnapshotDigest, "f:" + AnnotationMappingRevision, "f:" + AnnotationObservedAt, "f:" + AnnotationAppliedDigest, "f:" + AnnotationDisplayName}, field) {
 					return nil, nil, false
 				}
 			}
@@ -273,6 +273,7 @@ func (b *builder) enrich(candidate *Candidate, current *unstructured.Unstructure
 	}
 	before := candidate.Object.DeepCopy()
 	before.Object["spec"] = previous
+	appliedDisplayName(current, before)
 	if AppliedDigest(before) != current.GetAnnotations()[AnnotationAppliedDigest] {
 		return false
 	}
