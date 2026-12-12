@@ -328,12 +328,15 @@ func (b *builder) ref(typ string, id int64) SourceKey {
 	return SourceKey{Source: b.in.System, Type: typ, ID: strconv.FormatInt(id, 10)}
 }
 
-func (b *builder) add(kind, source string, spec any, ref SourceKey, deps ...string) *Candidate {
+func (b *builder) add(kind, source, display string, spec any, ref SourceKey, deps ...string) *Candidate {
 	name := Name(ref, kind)
 	annotations := map[string]string{
 		AnnotationSnapshotDigest:  b.in.Snapshot.Digest(),
 		AnnotationMappingRevision: b.in.Mapping.Revision,
 		AnnotationObservedAt:      b.sourceAt,
+	}
+	if display = displayAnnotation(display); display != "" {
+		annotations[AnnotationDisplayName] = display
 	}
 	obj, err := fleet.NewObject(kind, b.in.Namespace, name, ref.Labels(), annotations, spec)
 	if err == nil {
@@ -376,7 +379,7 @@ func (b *builder) racks() {
 		if rack.UHeight != nil && float64(*rack.UHeight) == float64(int32(*rack.UHeight)) && *rack.UHeight >= 1 && *rack.UHeight <= 100 {
 			spec.HeightUnits = int32(*rack.UHeight)
 		}
-		b.rackByID[rack.ID] = b.add(fleet.KindRack, source, spec, ref)
+		b.rackByID[rack.ID] = b.add(fleet.KindRack, source, rack.Name, spec, ref)
 	}
 }
 
@@ -445,6 +448,10 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	manufacturer := ""
 	if dt.Manufacturer != nil {
 		manufacturer = dt.Manufacturer.Name
+	}
+	display := device.Name
+	if display == "" {
+		display = strings.TrimSpace(fmt.Sprintf("%s %s (%d)", manufacturer, dt.Model, device.ID))
 	}
 	if tooLong(dt.Model, manufacturer, device.Serial, device.AssetTag) {
 		b.record(source, netboxv1alpha1.RecordStateUnsupported, ReasonFieldTooLong, "a source field exceeds Fleet's 253 character limit")
@@ -524,7 +531,7 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 		ExpectedIdentity: expected,
 		Placement:        placement,
 	}
-	claimCandidate := b.add(fleet.KindDeviceClaim, source, claim, ref, deps...)
+	claimCandidate := b.add(fleet.KindDeviceClaim, source, display, claim, ref, deps...)
 	// A Device needs a serial, a system UUID, or Fleet's explicit marker
 	// that no hardware identity is recorded. Identity is never invented: a
 	// device without a reviewed chassis serial is recorded as unidentified,
@@ -586,7 +593,7 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	if parts := b.parts[device.ID]; parts != nil && parts.macNote != "" {
 		note = strings.TrimPrefix(note+"; "+parts.macNote, "; ")
 	}
-	c := b.add(fleet.KindDevice, source, spec, ref, claimCandidate.Key())
+	c := b.add(fleet.KindDevice, source, display, spec, ref, claimCandidate.Key())
 	if note != "" && c.Action == ActionCreate {
 		c.Message = note
 	}
@@ -621,6 +628,7 @@ func (b *builder) reconcile(include func(*Candidate) bool) {
 		case ok && current.GetDeletionTimestamp() != nil:
 			c.Action, c.Reason, c.Message = ActionQuarantined, ReasonExistingDeleting, "a record with this name is being deleted; nothing is written"
 		case ok:
+			yieldDisplayName(current, c.Object)
 			note := c.Message
 			c.Action, c.Reason, c.Message = Compare(current, c.Object)
 			if c.Action == ActionUpdate || c.Action == ActionUnchanged {

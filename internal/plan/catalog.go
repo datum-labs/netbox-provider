@@ -142,7 +142,7 @@ func (b *builder) catalog() {
 				"the manufacturer's name is not printable ASCII of at most 253 characters, starting with a letter or digit and not ending in a space, as Fleet requires; it is never altered to fit")
 			continue
 		}
-		c := b.add(fleet.KindManufacturer, source, fleet.ManufacturerSpec{DisplayName: m.Name, CanonicalName: m.Name}, b.ref(TypeManufacturer, id))
+		c := b.add(fleet.KindManufacturer, source, m.Name, fleet.ManufacturerSpec{DisplayName: m.Name, CanonicalName: m.Name}, b.ref(TypeManufacturer, id))
 		b.manufacturerByID[id] = c
 		b.canonical[c.Name] = m.Name
 		byCanonical[strings.ToLower(m.Name)] = append(byCanonical[strings.ToLower(m.Name)], c)
@@ -202,7 +202,7 @@ func (b *builder) catalog() {
 		if shape != (fleet.ModelShape{}) {
 			spec.ModelShape = &shape
 		}
-		c := b.add(fleet.KindDeviceType, source, spec, b.ref(TypeDeviceType, t.ID), manufacturer.Key())
+		c := b.add(fleet.KindDeviceType, source, t.Model, spec, b.ref(TypeDeviceType, t.ID), manufacturer.Key())
 		b.deviceTypeByID[t.ID] = c
 		group := manufacturer.Name + "/" + key
 		byKey[group] = append(byKey[group], c)

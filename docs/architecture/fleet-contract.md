@@ -78,7 +78,8 @@ shared UUID ownership is not sufficient to enable this exception.
 ## Correlation is this controller's metadata
 
 Fleet ignores labels and annotations, so the link to NetBox lives there, under
-this controller's own `netbox.miloapis.com` prefix:
+this controller's own `netbox.miloapis.com` prefix, with the NetBox name under
+the well-known `kubernetes.io/display-name` key:
 
 | Key | Kind | Value |
 | --- | --- | --- |
@@ -88,6 +89,18 @@ this controller's own `netbox.miloapis.com` prefix:
 | `netbox.miloapis.com/snapshot-digest` | annotation | sha256 of the NetBox read the record came from |
 | `netbox.miloapis.com/mapping-revision` | annotation | The NetBoxMapping revision |
 | `netbox.miloapis.com/observed-at` | annotation | When that read started |
+| `kubernetes.io/display-name` | annotation | The NetBox name, for tools that show this Kubernetes annotation rather than `spec.displayName` |
+
+The display name is the NetBox object's name: a rack's, device's or power
+feed's name, a device type's model or a manufacturer's name. An unnamed device
+is named by its manufacturer, model and NetBox ID, the way NetBox shows it. A
+cable carries its NetBox label, or else `<device>:<port> ↔ <device>:<port>`
+from its ends, with a power feed's name for a feed end. Control characters
+become spaces, and a name longer than 253 bytes is cut on a character boundary
+and ends in `…`. Fleet's own `spec.displayName` is unchanged. The display name
+is part of the applied digest, so a NetBox rename re-applies it. If another
+manager owns the annotation, this controller leaves it out of its apply and
+never conflicts over it.
 
 The three labels identify the NetBox record completely, so no separate
 reference string is written. A record without matching labels was not written
