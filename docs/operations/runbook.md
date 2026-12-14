@@ -131,6 +131,24 @@ min_over_time(netbox_provider_interim_devices[45m]) > 0
 min_over_time(netbox_provider_undelivered_cable_references[45m]) > 0
 ```
 
+## Review a BMC endpoint change
+
+Fleet sends a Device's credentials and power commands to its BMC endpoint, so
+every change this controller writes leaves a record. Each applied change
+records a `BMCEndpointChanged` Event on the NetBoxSource, naming the Device,
+its NetBox record, and the old and new endpoint (`none` when there was or is
+no endpoint):
+
+```sh
+kubectl -n <namespace> events --for netboxsource/<source> | grep BMCEndpointChanged
+```
+
+The controller also logs `BMC endpoint changed` with `name`, `source`, `from`
+and `to`, which outlasts the Event's retention. A first write is not a change
+and records nothing. If the new endpoint is not the BMC you expect, correct
+the address in NetBox; the next reconcile writes it back and records that
+change too.
+
 ## Import planned slots
 
 **Signs.** A device's row in `status.records` is `Excluded/AwaitingIdentity`,
