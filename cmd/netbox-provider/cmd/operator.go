@@ -160,6 +160,7 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 				Client:            mgr.GetClient(),
 				APIReader:         mgr.GetAPIReader(),
 				Fleet:             fleetClient,
+				Recorder:          mgr.GetEventRecorder("netbox-provider"),
 				PhysicalSourceID:  serverConfig.Fleet.PhysicalSourceID,
 				PhysicalSourceURL: serverConfig.Fleet.PhysicalSourceURL, PhysicalSiteID: serverConfig.Fleet.PhysicalSiteID, PhysicalTargetNamespace: serverConfig.Fleet.PhysicalTargetNamespace,
 				PhysicalSchemaSHA256:      serverConfig.Fleet.PhysicalSchemaSHA256,

@@ -103,7 +103,12 @@ type Candidate struct {
 	// written, so no Cable names a component its Device no longer has.
 	Interim *unstructured.Unstructured
 	// Holders are the Kind/name keys of the Cable Updates Object waits for.
-	Holders []string
+	Holders   []string
+	BMCChange *EndpointChange
+}
+
+type EndpointChange struct {
+	From, To string
 }
 
 // FieldManager is the server-side apply field manager of every write.
@@ -641,6 +646,13 @@ func (b *builder) reconcile(include func(*Candidate) bool) {
 			if c.Action == ActionUpdate || c.Action == ActionUnchanged {
 				c.ExistingUID = current.GetUID()
 				c.ExistingRV = current.GetResourceVersion()
+			}
+			if c.Action == ActionUpdate && c.Kind == fleet.KindDevice {
+				from, _, _ := unstructured.NestedString(current.Object, "spec", "bmc", "endpoint")
+				to, _, _ := unstructured.NestedString(c.Object.Object, "spec", "bmc", "endpoint")
+				if from != to {
+					c.BMCChange = &EndpointChange{From: from, To: to}
+				}
 			}
 			if note != "" && c.Action != ActionQuarantined {
 				c.Message = strings.TrimPrefix(c.Message+"; "+note, "; ")

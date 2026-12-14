@@ -743,6 +743,18 @@ applied gains what later versions map:
   owned by `netbox-provider`, and stay `Quarantined/NotApplyOwned` until an
   operator removes them or transfers their ownership.
 
+### BMC endpoint changes
+
+Fleet sends a Device's credentials and power commands to its BMC endpoint, so
+each applied change to it leaves a record an operator can read. A Device
+Update whose endpoint differs from the live one, including one added or
+removed, records a `BMCEndpointChanged` Event on the NetBoxSource and logs
+`BMC endpoint changed`, both naming the Device, its NetBox record and the old
+and new endpoint ([runbook](../operations/runbook.md#review-a-bmc-endpoint-change)).
+A first write is not a change. The Event is on the NetBoxSource, not the
+Device, because the Device is on Fleet's API server, where the importer role
+grants no Events and this controller asks for no Fleet change.
+
 ## Read limits
 
 A NetBoxSource's `spec.readLimits` bounds each collection read. A read that

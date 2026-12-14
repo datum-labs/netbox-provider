@@ -106,8 +106,10 @@ opt-in.
 
 The management-cluster service account has no cluster-wide role. It receives
 leader-election access (leases, and `create` and `patch` on Events, which
-record leader transitions) and read access to NetBoxSources, NetBoxMappings and
-Secrets, all in `netbox-provider-system`, and status writes on NetBoxSources.
+record leader transitions), read access to NetBoxSources, NetBoxMappings and
+Secrets, status writes on NetBoxSources, and `create` and `patch` on
+`events.k8s.io` Events, which record each BMC endpoint change on its
+NetBoxSource, all in `netbox-provider-system`.
 The manager's cache is scoped to that namespace with `--namespace`, so
 NetBoxSources in other namespaces are ignored. Secrets in that namespace are
 listed and watched as metadata only, with annotations and labels dropped. A

@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -73,6 +74,7 @@ const (
 	ReasonReviewRequired       = "ReviewRequired"
 	ReasonSuspended            = "Suspended"
 	ReasonReleasePending       = "ReleasePending"
+	ReasonBMCEndpointChanged   = "BMCEndpointChanged"
 	ReasonDelivered            = "Delivered"
 	// ReasonUndeliveredReferences: a Cable this plan does not write names a
 	// component its Device no longer has.
@@ -132,6 +134,7 @@ type NetBoxSourceReconciler struct {
 	Now func() time.Time
 	// NewReader builds the NetBox reader; nil uses netbox.New.
 	NewReader func(netbox.Config) (netbox.Reader, error)
+	Recorder  events.EventRecorder
 
 	// tokensMu guards rejected and used. rejected remembers, per source, the
 	// token NetBox last rejected, so a reconcile does not send it again before
@@ -644,6 +647,7 @@ func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netbo
 				c.Action, c.Reason, c.Message = actionCreated, "Created", ""
 				created++
 			case err == nil:
+				r.traceBMCChange(ctx, source, c)
 				if c.Interim != nil {
 					staged = append(staged, stagedDevice{c, obj.GetResourceVersion()})
 					interim[c.Key()] = waitingFor(c, nil)
@@ -677,6 +681,25 @@ func (r *NetBoxSourceReconciler) applyGuarded(ctx context.Context, source *netbo
 	}
 	finished, uncertain := r.completeStaged(ctx, p, staged, interim, guard)
 	return created, updated + finished, uncertain, interim, nil
+}
+
+func (r *NetBoxSourceReconciler) traceBMCChange(ctx context.Context, source *netboxv1alpha1.NetBoxSource, c *plan.Candidate) {
+	if c.BMCChange == nil {
+		return
+	}
+	from, to := orNone(c.BMCChange.From), orNone(c.BMCChange.To)
+	log.FromContext(ctx).Info("BMC endpoint changed", "kind", c.Kind, "namespace", c.Object.GetNamespace(), "name", c.Name, "source", c.Source, "from", from, "to", to)
+	if r.Recorder != nil {
+		r.Recorder.Eventf(source, nil, corev1.EventTypeNormal, ReasonBMCEndpointChanged, "Update",
+			"Device %s/%s (NetBox %s) BMC endpoint changed from %s to %s", c.Object.GetNamespace(), c.Name, c.Source, from, to)
+	}
+}
+
+func orNone(endpoint string) string {
+	if endpoint == "" {
+		return "none"
+	}
+	return endpoint
 }
 
 func (r *NetBoxSourceReconciler) recordPendingRelease(ctx context.Context, source *netboxv1alpha1.NetBoxSource, entry netboxv1alpha1.PendingRelease) error {
