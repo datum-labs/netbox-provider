@@ -48,6 +48,11 @@ func NotInstalled(status *Choice) bool {
 	return value == "planned" || value == "staged"
 }
 
+func RetiredAddress(status *Choice) bool {
+	value := ChoiceValue(status)
+	return value == "deprecated" || value == "reserved"
+}
+
 // ChoiceValue returns the choice's value, or "" when it is absent.
 func ChoiceValue(c *Choice) string {
 	if c == nil {

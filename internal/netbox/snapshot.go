@@ -130,8 +130,10 @@ type IPAddressRef struct {
 // IPAddress is an ipam/ip-addresses record. VRF is nil in the global table.
 // AssignedObjectType and AssignedObjectID name what the address is assigned
 // to, such as dcim.interface and an interface ID, and Status is NetBox's
-// status of the address, such as active. The three are kept only on a record
-// read as the address of a BMC interface.
+// status of the address, such as active. The three are kept on a record read
+// as the address of a BMC interface. An out-of-band IP record keeps Status
+// only when it says the address is retired (see RetiredAddress), so a source
+// whose out-of-band IPs are all in service keeps its snapshot digest.
 type IPAddress struct {
 	ID                 int64   `json:"id"`
 	Address            string  `json:"address,omitempty"`
@@ -476,11 +478,15 @@ func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot, bmcInte
 	if snapshot.IPAddresses, err = listByID[IPAddress](ctx, c, CollectionIPAddresses, "id", ipIDs); err != nil {
 		return nil, err
 	}
-	// An out-of-band IP record keeps only its address and VRF, so a source
-	// that names no BMC interface retains exactly what it did before.
+	// An out-of-band IP record keeps its address, its VRF and a retired
+	// status, so a source that names no BMC interface and whose out-of-band
+	// IPs are in service retains exactly what it did before.
 	for i := range snapshot.IPAddresses {
 		ip := &snapshot.IPAddresses[i]
-		ip.AssignedObjectType, ip.AssignedObjectID, ip.Status = "", 0, nil
+		ip.AssignedObjectType, ip.AssignedObjectID = "", 0
+		if !RetiredAddress(ip.Status) {
+			ip.Status = nil
+		}
 	}
 	onInterfaces, err := listByID[IPAddress](ctx, c, CollectionIPAddresses, "interface_id", interfaceIDs)
 	if err != nil {

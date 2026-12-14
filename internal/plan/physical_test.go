@@ -708,3 +708,68 @@ func TestBMCInterfaceAddressIsUsedBeforeTheOutOfBandIP(t *testing.T) {
 		t.Fatalf("endpoint %v message %q with neither address", got, message)
 	}
 }
+
+func TestRetiredAddressIsNeverABMCEndpoint(t *testing.T) {
+	retire := func(in plan.Input, status string) {
+		for i := range in.Snapshot.IPAddresses {
+			if in.Snapshot.IPAddresses[i].ID == device(in, 1000).OOBIP.ID {
+				in.Snapshot.IPAddresses[i].Status = &netbox.Choice{Value: status}
+			}
+		}
+	}
+	for _, status := range []string{"deprecated", "reserved"} {
+		in := input(t)
+		retire(in, status)
+		c := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
+		if c.Action != plan.ActionCreate || field(t, c, "bmc") != nil || !strings.Contains(c.Message, "out-of-band IP is "+status) {
+			t.Errorf("%s out-of-band IP: action %s bmc %v message %q", status, c.Action, field(t, c, "bmc"), c.Message)
+		}
+
+		in = input(t)
+		in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+		onBMCInterface(in, "bmc0", "192.0.2.50/24")
+		in.Snapshot.IPAddresses[len(in.Snapshot.IPAddresses)-1].Status = &netbox.Choice{Value: status}
+		device(in, 1000).OOBIP = nil
+		c = candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
+		if field(t, c, "bmc") != nil || !strings.Contains(c.Message, "BMC interface is "+status) {
+			t.Errorf("%s interface address: bmc %v message %q", status, field(t, c, "bmc"), c.Message)
+		}
+	}
+
+	for _, status := range []string{"active", "dhcp"} {
+		in := input(t)
+		retire(in, status)
+		if got := field(t, candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000"), "bmc", "endpoint"); got != "https://192.0.2.10:443" {
+			t.Errorf("%s out-of-band IP: endpoint %v", status, got)
+		}
+	}
+}
+
+func TestRetiredAddressLeavesTheAppliedEndpoint(t *testing.T) {
+	written := candidate(t, plan.Build(input(t)), fleet.KindDevice, "dcim/devices/1000").Object.DeepCopy()
+	in := withExisting(input(t), *appliedWhole(written))
+	for i := range in.Snapshot.IPAddresses {
+		if in.Snapshot.IPAddresses[i].ID == device(in, 1000).OOBIP.ID {
+			in.Snapshot.IPAddresses[i].Status = &netbox.Choice{Value: "deprecated"}
+		}
+	}
+	c := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
+	if c.Action == plan.ActionQuarantined || field(t, c, "bmc", "endpoint") != "https://192.0.2.10:443" {
+		t.Fatalf("action %s endpoint %v", c.Action, field(t, c, "bmc", "endpoint"))
+	}
+	if !strings.Contains(c.Message, "https://192.0.2.10:443 left unchanged: the out-of-band IP is deprecated") {
+		t.Errorf("message %q", c.Message)
+	}
+
+	foreign := written.DeepCopy()
+	foreign.SetManagedFields(nil)
+	in = withExisting(input(t), *foreign)
+	for i := range in.Snapshot.IPAddresses {
+		if in.Snapshot.IPAddresses[i].ID == device(in, 1000).OOBIP.ID {
+			in.Snapshot.IPAddresses[i].Status = &netbox.Choice{Value: "deprecated"}
+		}
+	}
+	if got := field(t, candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000"), "bmc"); got != nil {
+		t.Errorf("an endpoint this controller never applied is carried: %v", got)
+	}
+}

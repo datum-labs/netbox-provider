@@ -580,10 +580,17 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	}
 	note := ""
 	if device.Role != nil && b.bmcRoles[device.Role.Slug] {
-		endpoint, problem := bmcEndpoint(device, b.bmcInterfaceIPs[device.ID], b.ips, b.bmcVRFs)
+		endpoint, problem, retired := bmcEndpoint(device, b.bmcInterfaceIPs[device.ID], b.ips, b.bmcVRFs)
+		kept := ""
+		if retired {
+			kept = appliedEndpoint(b.in.Existing[fleet.KindDevice], Name(ref, fleet.KindDevice))
+		}
 		switch {
 		case identity.Unidentified:
 			note = "no BMC endpoint: a Device without hardware identity cannot record one"
+		case kept != "":
+			spec.BMC = &fleet.BMC{Endpoint: kept}
+			note = "BMC endpoint " + kept + " left unchanged: " + problem
 		case problem != "":
 			note = "no BMC endpoint: " + problem
 		default:

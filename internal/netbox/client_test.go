@@ -507,3 +507,48 @@ func TestSnapshotReadsAddressesOnlyOnNamedBMCInterfaces(t *testing.T) {
 		t.Errorf("with the BMC interface named, addresses %+v", named.IPAddresses)
 	}
 }
+
+func TestSnapshotKeepsOnlyARetiredOutOfBandIPStatus(t *testing.T) {
+	data, err := netboxtest.LoadFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := netboxtest.New(data)
+	defer server.Close()
+	client := newClient(t, server.Server, server.RootURL(), netbox.Limits{})
+	read := func() *netbox.Snapshot {
+		snapshot, err := client.Snapshot(context.Background(), netbox.Scope{}, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	status := func(s *netbox.Snapshot) *netbox.Choice {
+		for _, ip := range s.IPAddresses {
+			if ip.ID == 9000 {
+				return ip.Status
+			}
+		}
+		t.Fatal("out-of-band IP 9000 not read")
+		return nil
+	}
+
+	active := read()
+	if got := status(active); got != nil {
+		t.Errorf("an active out-of-band IP kept status %+v", got)
+	}
+	server.Set(netbox.CollectionIPAddresses, 9000, "status", map[string]any{"value": "dhcp", "label": "DHCP"})
+	if got := read(); status(got) != nil || got.Digest() != active.Digest() {
+		t.Errorf("a dhcp out-of-band IP kept status %+v", status(got))
+	}
+	for _, retired := range []string{"deprecated", "reserved"} {
+		server.Set(netbox.CollectionIPAddresses, 9000, "status", map[string]any{"value": retired, "label": "Retired"})
+		got := read()
+		if s := status(got); s == nil || s.Value != retired {
+			t.Errorf("a %s out-of-band IP kept status %+v", retired, s)
+		}
+		if got.Digest() == active.Digest() {
+			t.Errorf("a %s out-of-band IP left the snapshot digest unchanged", retired)
+		}
+	}
+}
