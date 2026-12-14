@@ -59,4 +59,24 @@ var _ = Describe("BMC interface addresses", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(endpoint(h)).To(Equal("https://192.0.2.10:443"))
 	})
+
+	It("never writes a deprecated out-of-band IP, and leaves the endpoint it wrote", func() {
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		h.server.Set(netbox.CollectionIPAddresses, 9000, "status", map[string]any{"value": "deprecated", "label": "Deprecated"})
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(endpoint(h)).To(BeEmpty())
+
+		h.server.Set(netbox.CollectionIPAddresses, 9000, "status", map[string]any{"value": "active", "label": "Active"})
+		h.r.Now = func() time.Time { return testNow.Add(time.Hour) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(endpoint(h)).To(Equal("https://192.0.2.10:443"))
+
+		h.server.Set(netbox.CollectionIPAddresses, 9000, "status", map[string]any{"value": "deprecated", "label": "Deprecated"})
+		h.r.Now = func() time.Time { return testNow.Add(2 * time.Hour) }
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(endpoint(h)).To(Equal("https://192.0.2.10:443"))
+	})
 })

@@ -4,11 +4,13 @@ package plan
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"strconv"
 	"strings"
@@ -441,11 +443,6 @@ const bmcPort = "443"
 // multicast addresses are rejected as well.
 var reservedIPv4 = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("240.0.0.0/4")}
 
-// retiredAddressStatuses are NetBox address statuses of an address that is
-// not in use: one kept for the record or held for later. Such an address on
-// a BMC interface is not the BMC's address and is not counted.
-var retiredAddressStatuses = map[string]bool{"deprecated": true, "reserved": true}
-
 // bmcEndpoint returns https://<IPv4>:443 for a device, or why there is none.
 // The address is the one IPv4 address NetBox records on the device's BMC
 // interfaces, onInterfaces, when there is one. A device with none there uses
@@ -454,30 +451,64 @@ var retiredAddressStatuses = map[string]bool{"deprecated": true, "reserved": tru
 // back to the out-of-band IP, which would hide it. Fleet's Redfish executor
 // accepts only a literal IPv4 endpoint, so an IPv6 address is not written.
 // An address in a VRF the mapping does not allow is never treated as global.
-func bmcEndpoint(device netbox.Device, onInterfaces []netbox.IPAddress, ips map[int64]netbox.IPAddress, vrfs map[int64]bool) (string, string) {
+func bmcEndpoint(device netbox.Device, onInterfaces []netbox.IPAddress, ips map[int64]netbox.IPAddress, vrfs map[int64]bool) (string, string, bool) {
 	var onInterface []netbox.IPAddress
+	retired := ""
 	for _, ip := range onInterfaces {
-		if retiredAddressStatuses[netbox.ChoiceValue(ip.Status)] {
+		addr, ok := parseAddress(ip.Address)
+		if !ok || !addr.Is4() {
 			continue
 		}
-		if addr, ok := parseAddress(ip.Address); ok && addr.Is4() {
-			onInterface = append(onInterface, ip)
+		if netbox.RetiredAddress(ip.Status) {
+			retired = netbox.ChoiceValue(ip.Status)
+			continue
 		}
+		onInterface = append(onInterface, ip)
 	}
 	switch {
 	case len(onInterface) > 1:
-		return "", fmt.Sprintf("NetBox records %d IPv4 addresses on the BMC interface; exactly one is needed", len(onInterface))
+		return "", fmt.Sprintf("NetBox records %d IPv4 addresses on the BMC interface; exactly one is needed", len(onInterface)), false
 	case len(onInterface) == 1:
-		return usableEndpoint(onInterface[0], "the BMC interface's address", vrfs)
+		endpoint, problem := usableEndpoint(onInterface[0], "the BMC interface's address", vrfs)
+		return endpoint, problem, false
 	}
 	if device.OOBIP == nil || device.OOBIP.ID == 0 {
-		return "", "NetBox records no IPv4 address on a BMC interface and no out-of-band IP"
+		if retired != "" {
+			return "", "the only IPv4 address on the BMC interface is " + retired + " in NetBox, and there is no out-of-band IP", true
+		}
+		return "", "NetBox records no IPv4 address on a BMC interface and no out-of-band IP", false
 	}
 	ip, ok := ips[device.OOBIP.ID]
 	if !ok {
-		return "", "the out-of-band IP record is not in the snapshot"
+		return "", "the out-of-band IP record is not in the snapshot", false
 	}
-	return usableEndpoint(ip, "the out-of-band IP", vrfs)
+	if netbox.RetiredAddress(ip.Status) {
+		return "", "the out-of-band IP is " + netbox.ChoiceValue(ip.Status) + " in NetBox", true
+	}
+	endpoint, problem := usableEndpoint(ip, "the out-of-band IP", vrfs)
+	return endpoint, problem, false
+}
+
+func appliedEndpoint(existing []unstructured.Unstructured, name string) string {
+	for _, obj := range existing {
+		if obj.GetName() != name {
+			continue
+		}
+		endpoint, _, _ := unstructured.NestedString(obj.Object, "spec", "bmc", "endpoint")
+		for _, entry := range obj.GetManagedFields() {
+			if entry.Manager != FieldManager || entry.Operation != metav1.ManagedFieldsOperationApply || entry.Subresource != "" || entry.FieldsV1 == nil {
+				continue
+			}
+			var tree map[string]any
+			if json.Unmarshal(entry.FieldsV1.GetRawBytes(), &tree) != nil {
+				continue
+			}
+			if _, owned := asMap(asMap(asMap(tree["f:spec"])["f:bmc"]))["f:endpoint"]; owned && endpoint != "" {
+				return endpoint
+			}
+		}
+	}
+	return ""
 }
 
 // parseAddress reads a NetBox address, with or without its prefix length.
