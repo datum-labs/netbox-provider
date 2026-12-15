@@ -23,12 +23,17 @@ var pins = []struct {
 	{fleet.UUIDCompletionProjectSchema, "v0.0.4", true},
 	{fleet.ClaimModelProjectSchema, "claim-model", false},
 	{fleet.ClaimModelUUIDCompletionProjectSchema, "claim-model", true},
+	{fleet.InventorySizeProjectSchema, "inventory-size", false},
+	{fleet.InventorySizeUUIDCompletionProjectSchema, "inventory-size", true},
 }
 
 // claimModel lists the pins whose document serves a DeviceClaim that names
 // its DeviceType. A source writes nothing under the others, even where its
 // pin qualifies the Device schema.
-var claimModel = map[string]bool{fleet.ClaimModelProjectSchema: true, fleet.ClaimModelUUIDCompletionProjectSchema: true}
+var claimModel = map[string]bool{
+	fleet.ClaimModelProjectSchema: true, fleet.ClaimModelUUIDCompletionProjectSchema: true,
+	fleet.InventorySizeProjectSchema: true, fleet.InventorySizeUUIDCompletionProjectSchema: true,
+}
 
 // Each document qualifies under its own pin and no other.
 func TestQualification(t *testing.T) {
