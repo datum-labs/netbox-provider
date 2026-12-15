@@ -25,8 +25,9 @@ import (
 // manifests are the reviewed Fleet inventory manifests, by name, with their
 // SHA-256. test/fleet/README.md records where each came from.
 var manifests = map[string][2]string{
-	"v0.0.4":      {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
-	"claim-model": {"../crds/fleet.datumapis.com.yaml", "559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414"},
+	"v0.0.4":         {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
+	"claim-model":    {"../crds/fleet.datumapis.com.yaml", "559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414"},
+	"inventory-size": {"fleet-main-4ab56c78.yaml", "58e247d3f12b97fcdcd2f79463ce8fa8bb359ef8756fbbbae307ddb82e5bfd12"},
 }
 
 const uuidCompletionPath = "device-uuid-completion.patch.json"
@@ -105,7 +106,7 @@ func uuidCompletionPatch() jsonpatch.Patch {
 }
 
 func main() {
-	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4 or claim-model")
+	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model or inventory-size")
 	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
 	digests := flag.Bool("digests", false, "print the document's combined, inventory and metadata digests instead of the document")
 	served := flag.String("served", "", "print the digests of this file, a document a server returned, and build nothing")

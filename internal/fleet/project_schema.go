@@ -39,6 +39,13 @@ const (
 	// ClaimModelUUIDCompletionProjectSchema is ClaimModelProjectSchema with
 	// the Device UUID completion patch.
 	ClaimModelUUIDCompletionProjectSchema = "7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8"
+	// InventorySizeProjectSchema is Fleet main at 4ab56c78, after
+	// datum-cloud/fleet#674: Device status also records a System's
+	// processors and memory.
+	InventorySizeProjectSchema = "10fd4642a762ec047011ae209a5f8a2e71b17292c408fd5b82482a6dd5a4887e"
+	// InventorySizeUUIDCompletionProjectSchema is InventorySizeProjectSchema
+	// with the Device UUID completion patch.
+	InventorySizeUUIDCompletionProjectSchema = "5141dc927f688b34a0d53a82c9905dec64a5fa2e1d7834d46c2e7d691ba3375a"
 )
 
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
@@ -51,11 +58,13 @@ const kubernetesMetadata = "af3230fdcd460d542a2a300e92e8bc110de9c7fd9f4339144500
 // reviewedPins maps each reviewed combined pin to the digests of its
 // inventory and metadata subsets, which only name what differs on a mismatch.
 var reviewedPins = map[string][2]string{
-	ReviewedProjectSchema:                 {"e86fc89967569bad74abe64e2495eded308c829b5de773a8f868d3d215432948", kubernetesMetadata},
-	UUIDCompletionProjectSchema:           {"6a0ef525f16ec14a5c49082bd341ea830531654889e5560f3f1912edc3fe96b1", kubernetesMetadata},
-	CandidateProjectSchema:                {"a8662cd1dbfff5200a56bb0e767dbba4abc4c281d3ad4ac9efa9c52434c87f83", "d4fd2de6016efb40df449cecf179650df36bcbe42e6f958c3d05e5ea981dedea"},
-	ClaimModelProjectSchema:               {"5c7928d5386db4fa0cf4d54053c0d98f2acc3102d07245fcd43bbc26320f57eb", kubernetesMetadata},
-	ClaimModelUUIDCompletionProjectSchema: {"2297e083cee0c6f8f34f848d84a5caf9f3e7bab6c480cbad75fc29eefcf39c5b", kubernetesMetadata},
+	ReviewedProjectSchema:                    {"e86fc89967569bad74abe64e2495eded308c829b5de773a8f868d3d215432948", kubernetesMetadata},
+	UUIDCompletionProjectSchema:              {"6a0ef525f16ec14a5c49082bd341ea830531654889e5560f3f1912edc3fe96b1", kubernetesMetadata},
+	CandidateProjectSchema:                   {"a8662cd1dbfff5200a56bb0e767dbba4abc4c281d3ad4ac9efa9c52434c87f83", "d4fd2de6016efb40df449cecf179650df36bcbe42e6f958c3d05e5ea981dedea"},
+	ClaimModelProjectSchema:                  {"5c7928d5386db4fa0cf4d54053c0d98f2acc3102d07245fcd43bbc26320f57eb", kubernetesMetadata},
+	ClaimModelUUIDCompletionProjectSchema:    {"2297e083cee0c6f8f34f848d84a5caf9f3e7bab6c480cbad75fc29eefcf39c5b", kubernetesMetadata},
+	InventorySizeProjectSchema:               {"044249b5fa263d5c77fbe2562543888ce19682cd536abd0b1472692dab70a67f", kubernetesMetadata},
+	InventorySizeUUIDCompletionProjectSchema: {"b7603e1c7573248eb92e540a8fe8556f49530172080619008c58062a7fb00d54", kubernetesMetadata},
 }
 
 type ProjectSchema struct {
