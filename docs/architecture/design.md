@@ -581,13 +581,27 @@ an arriving Device to its slot by comparing the two references, so a claim
 names the type its Device names. Fleet lets a Device gain a reference but never
 lose or change one; a claim's reference can change.
 - A claim names its existing Device's reference, or else the DeviceType this
-  plan writes for the device's NetBox type. It depends on that DeviceType, so
+  plan writes for the device's NetBox type, or else the reference the stored
+  claim already has, so a claim is not stranded when its NetBox type stops
+  being written. A claim that names a planned DeviceType depends on it, so
   the type is applied first.
+- When the claim is created or its reference changes, Fleet's admission checks
+  it, so the plan checks it first against the DeviceType it knows, planned or
+  stored. A type that does not exist or is being deleted makes the claim
+  `Unresolved/DeviceTypeUnavailable`; a `RackUnits` height other than the
+  type's recorded `modelShape.heightUnits` makes it
+  `Unresolved/DeviceTypeHeightMismatch`. Nothing is sent that Fleet would
+  refuse. A stored claim that keeps its reference is not checked again, as
+  Fleet does not check it either.
 - A device whose type is not written (unresolved, quarantined, or its
-  manufacturer is) gets no claim and no Device: the claim is
-  `Unresolved/DeviceTypeUnavailable`, naming why the type is not written, and
-  the Device is `Unresolved/DependencyBlocked`. Both are written once the type
-  is. A claim or Device already in Fleet is left as it is.
+  manufacturer is), and whose claim names no type yet, gets no claim and no
+  new Device: the claim is `Unresolved/DeviceTypeUnavailable`, naming why the
+  type is not written, and a Device not yet in Fleet is
+  `Unresolved/DependencyBlocked`. Both are written once the type is.
+- A Device already in Fleet is still updated while its claim cannot be
+  written for its type: its claimRef names the stored claim, which Fleet
+  keeps, so a BMC endpoint or other NetBox change still reaches it. Only the
+  claim is unresolved. It gains no reference while its type is not written.
 - A Device that already has a reference keeps it in every apply, even when its
   type stops being written, since removing it would be rejected. Its claim
   keeps naming the same type.
@@ -607,6 +621,12 @@ lose or change one; a claim's reference can change.
   `function`; staff set them in Fleet. Applies hold only the fields above, so
   a `class` another writer set is kept, owned by that writer, and is not
   drift.
+- No source writes until Fleet serves this claim. Before any write, a source
+  in `Create` mode reads the DeviceClaim schema in Fleet's project OpenAPI
+  document. While it lacks `deviceTypeRef` or still has `expectedIdentity`,
+  as before datum-cloud/fleet#682, the source writes nothing, `Applied` is
+  `Unknown/ClaimSchemaUnqualified` and `Ready` is `False`, and it checks again
+  at the poll interval. There is no fallback to the old claim shape.
 - Records are applied Manufacturers first, then DeviceTypes, then
   DeviceClaims, then Devices.
 
@@ -803,7 +823,7 @@ fixed budget.
 | Other managers' fields and items on map-lists are not drift | Map-list items compare by key; an unplanned item is drift only when this controller's managed fields own it | `TestOtherWritersFieldsOnMapListItemsAreUnchanged`, `TestOwnedFieldOnAMapListItemStillUpdatesBesideOtherWritersFields`, `TestUnwantedItemThisControllerOwnsUpdatesButAnotherWritersItemDoesNot`, `TestExtraItemsCountAsDriftWhenOwnershipIsUnknown`, `TestAtomicListsStayStrict`, `keeps the old components while a Cable that names them is not written`, `TestMapListsMatchTheVendoredCRD`, `are not drift: a reconcile after another manager adds layout fields writes nothing and keeps them`, `still removes an item NetBox dropped, and keeps an item only another manager owns` |
 | Immutable fields stay immutable | A Device's identity or claim, or a claim's placement or lifecycle, that changes in NetBox is `Quarantined/ImmutableChanged` before any call | `quarantines a change to an immutable field`, `TestImmutableChangesAreQuarantined` |
 | Catalog records are never duplicated or rebound | A Manufacturer or DeviceType that another writer's record already describes is `Quarantined/CatalogDuplicate`; colliding model keys and canonical names are quarantined; a Device keeps its `deviceTypeRef` and is quarantined if NetBox moves it to another type | `TestOperatorWrittenCatalogRecordsAreNeverAdopted`, `TestDuplicatesAppearingAfterOursQuarantineOurs`, `TestManufacturersDifferingOnlyInCaseAreQuarantined`, `TestModelKeyCollisionsAreQuarantined`, `TestImmutableCatalogChangesAreQuarantined`, `TestDeviceTypeRefsAreAddedLaterAndNeverRemoved`, `writes a device's claim and Device only once their type is written` |
-| A claim names its Device's DeviceType, written first | Every claim carries `deviceTypeRef` and depends on the DeviceType; a device whose type is not written is `Unresolved/DeviceTypeUnavailable`; a claim stored without a reference is updated in place; a `class` another writer set is kept | `TestCatalogRecordsAndDeviceTypeRefs`, `TestClaimWithoutADeviceFollowsItsNetBoxType`, `names the DeviceType its Device names, and is applied after that DeviceType`, `repairs, in place, claims and Devices written before Fleet required a claim to name its DeviceType`, `keeps a class another writer set on a DeviceType it writes` |
+| A claim names its Device's DeviceType, written first | Every claim carries `deviceTypeRef` and depends on the DeviceType; a device whose type is not written is `Unresolved/DeviceTypeUnavailable`, and an existing Device is still updated; a stored claim keeps its reference; a claim Fleet would refuse for its type is unresolved before any write; a claim stored without a reference is updated in place; a `class` another writer set is kept | `TestCatalogRecordsAndDeviceTypeRefs`, `TestClaimWithoutADeviceFollowsItsNetBoxType`, `TestStoredClaimKeepsItsTypeWhenTheTypeStopsBeingWritten`, `TestExistingDeviceIsWrittenWhileItsClaimCannotNameAType`, `TestClaimMustFitTheTypeFleetChecks`, `TestStoredClaimWithoutATypeIsNeverRewrittenWithoutOne`, `TestQualification`, `writes nothing while Fleet serves a DeviceClaim that cannot name its DeviceType`, `names the DeviceType its Device names, and is applied after that DeviceType`, `repairs, in place, claims and Devices written before Fleet required a claim to name its DeviceType`, `keeps a class another writer set on a DeviceType it writes` |
 | A create that lands on another writer's record is undone | The controller releases its fields at once; a failed release is recorded in `status.pendingReleases`, retried on every Create-mode reconcile, and its record stays `Quarantined/NameConflict` with `Ready=Unknown` until the release succeeds | `releases every field it applied to a record another writer created, and adopts nothing`, `retries a failed release on later reconciles and holds the record until it succeeds` |
 | Status is never written and never drift | Applies never carry `status` and go only to the main resource; drift compares only spec and labels | `is kept byte for byte, and is not drift, on a no-op reconcile`, `is kept byte for byte when the Device's spec is updated`, `is kept byte for byte when a create lands on a Device another writer made`, `TestStatusAnotherWriterOwnsIsNeverDrift` |
 | Expected MACs are never ambiguous or invented | Only NetBox's MAC on a physical interface, normalized; an invalid, oversized or repeated MAC is left empty and noted | `TestExpectedMACs`, `TestMoreMACsThanFleetAllowsWritesNone`, `TestExpectedMACsFollowNetBox`, `TestInterfaceMACPrefersThePrimaryMACAddress`, `are written in Fleet's form, and a MAC NetBox records twice is removed from both interfaces` |

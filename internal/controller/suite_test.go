@@ -17,9 +17,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	netboxv1alpha1 "go.miloapis.com/netbox-provider/api/v1alpha1"
+	"go.miloapis.com/netbox-provider/internal/fleet"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 )
 
 var (
@@ -64,6 +66,7 @@ var _ = BeforeSuite(func() {
 	k8sClient, err = client.New(cfg, client.Options{Scheme: testScheme})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
+	awaitServedClaims(Succeed())
 })
 
 var _ = AfterSuite(func() {
@@ -95,4 +98,20 @@ func preserveDeviceStatus(crds []*apiextensionsv1.CustomResourceDefinition) {
 		}
 	}
 	Expect(found).To(BeTrue(), "the vendored CRDs include Device")
+}
+
+// servedClaimSchema reads the DeviceClaim schema the current test API server
+// publishes in its OpenAPI v3 document.
+func servedClaimSchema() ClaimSchemaChecker {
+	reader, err := fleet.NewProjectSchema(cfg)
+	Expect(err).NotTo(HaveOccurred())
+	return reader
+}
+
+// awaitServedClaims waits until the current test API server publishes a
+// DeviceClaim schema the matcher accepts. The server publishes a CRD's
+// OpenAPI shortly after the CRD is established.
+func awaitServedClaims(matcher types.GomegaMatcher) {
+	reader := servedClaimSchema()
+	Eventually(func() error { return reader.CheckClaimSchema(ctx) }, "30s", "250ms").Should(matcher)
 }

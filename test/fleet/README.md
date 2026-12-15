@@ -8,9 +8,9 @@ stays the owner of the schema.
 | Field | Value |
 | --- | --- |
 | Source repository | `datum-cloud/fleet` |
-| Fleet change | [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682) at its head `ac1ae7df603aefe9cecc7f818dbf16908ad10ebc`, not yet in a release |
-| Last commit touching the file | `ac1ae7df603aefe9cecc7f818dbf16908ad10ebc` |
-| sha256 | `faa5a8206e68afeaac276366d4324e1a355137cf564da879e72a2525db33850c` |
+| Fleet commit | `8ff96af1dde369519d1e9a6169f38cffc9eb8627` on `main`, the merge of [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682), not yet in a release tag |
+| Last commit touching the file | `8ff96af1dde369519d1e9a6169f38cffc9eb8627` |
+| sha256 | `559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414` |
 
 This is the first schema in which a DeviceClaim names its DeviceType in
 `deviceTypeRef` and its serial in `expectedSerial`; earlier releases require
@@ -76,13 +76,21 @@ serves them does not qualify under the release pins above. Qualification
 digests only Device, Cable and PowerFeed and their metadata components, so a
 DeviceClaim change alone, such as datum-cloud/fleet#682's, never moves a pin;
 a Device change does. Each manifest below is reproduced unpatched and with the
-UUID completion patch, which still applies to it. The metadata components are
+UUID completion patch, which still applies to it. The patch file is the same
+identity rule replacement a deployment applies to its Device CRD, and the
+release pin with the patch reproduces the digest such a deployment serves
+today. The metadata components are
 the same as the release's.
+
+The publisher also builds DeviceClaim, which no pin covers. A source in
+`Create` mode writes nothing until the DeviceClaim Fleet serves has
+`deviceTypeRef` and no `expectedIdentity`. The release documents fail that
+check and the `claim-model` documents pass it, which `TestQualification`
+asserts for each pin.
 
 | Manifest | Source | Combined pin (unpatched) | Combined pin (UUID completion) |
 | --- | --- | --- | --- |
-| `claim-model`: [the vendored fixture](crds/fleet.datumapis.com.yaml) | datum-cloud/fleet#682 at `ac1ae7df`. A Device names its function, and drive status records `absent` | `ClaimModelProjectSchema` `a63bbcd925466429eee164e4a4a591ce9bab67669a46da4e2d5cd4fe933a27bb` | `ClaimModelUUIDCompletionProjectSchema` `906ddde8d7664528531e2823e84dbf8263568f4659ee717814d313999babd02e` |
-| `main-f8698013`: [`openapi/fleet-main-f8698013.yaml`](openapi/fleet-main-f8698013.yaml), sha256 `dc408a43d8438fde21238662d10bf4a71629e2d8764047aa170408ceb437731b` | Fleet `main` at `f86980130fc5f6c1a8c59aeb85ad31170762f011`, the file's last commit. It adds the last BMC credential sent to Device status, and still has the old DeviceClaim. A merge of #682 into it serves the same three components | `CredentialProjectSchema` `e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8` | `CredentialUUIDCompletionProjectSchema` `7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8` |
+| `claim-model`: [the vendored fixture](crds/fleet.datumapis.com.yaml) | Fleet `main` at the merge of datum-cloud/fleet#682, `8ff96af1`. A Device names its function, and its status records drives that are absent and the last BMC credential sent. `main` at `f8698013`, just before the merge, serves the same three components | `ClaimModelProjectSchema` `e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8` | `ClaimModelUUIDCompletionProjectSchema` `7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8` |
 
 `internal/fleet/project_schema.go` keeps every pin with its inventory and
 metadata subset digests. The publisher builds any manifest with
@@ -92,6 +100,8 @@ pin in a deployment's configuration, compare the document the deployment
 serves with it: save the response of
 `GET /openapi/v3/apis/fleet.datumapis.com/v1alpha1` from the project
 control plane, then run `(cd test/fleet/openapi && go run . -served <file>)`.
+The last line it prints, `claim`, says whether the document's DeviceClaim is
+the shape this release writes.
 The combined digest must equal a pin above. A digest that matches no pin is not
 a pin: the schema it describes needs review and a release that adds it.
 

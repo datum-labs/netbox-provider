@@ -189,26 +189,37 @@ the next reconcile then creates it.
 
 ## A claim has no DeviceType
 
-**Signs.** A device's DeviceClaim is `Unresolved/DeviceTypeUnavailable`, and
-its Device is `Unresolved/DependencyBlocked`.
+**Signs.** A device's DeviceClaim is `Unresolved/DeviceTypeUnavailable` or
+`Unresolved/DeviceTypeHeightMismatch`. A Device not yet in Fleet is
+`Unresolved/DependencyBlocked`; a Device already in Fleet is still updated.
 
 **What happened.** Fleet requires every DeviceClaim to name its DeviceType,
 and the controller has not written one for the device's NetBox type. The
 claim's message names the DeviceType or Manufacturer that is not written and
 its reason, such as `ModelKeyCollision`, `CatalogDuplicate` or
-`CanonicalNameInvalid`. Nothing is written for the device; a claim or Device
-already in Fleet is left as it is.
+`CanonicalNameInvalid`, or the DeviceType that is missing, being deleted or
+records another height than the claim's rack units. Fleet would refuse such a
+claim, so it is not sent. A claim already in Fleet keeps the type it names.
 
 **To resolve it**, fix the cause the message names in NetBox, or settle the
 duplicate in Fleet as the [design](../architecture/design.md#hardware-catalog)
 describes. The next reconcile writes the DeviceType, then the claim and the
 Device, both naming it.
 
+**Fleet does not serve the reference yet.** A source in `Create` mode reports
+`Applied=Unknown` and `Ready=False` with reason `ClaimSchemaUnqualified` and
+`physical Fleet claim schema predates deviceTypeRef; deploy Fleet with fleet#682 first`.
+It has written nothing. Deploy a Fleet with datum-cloud/fleet#682; the source
+checks again at the poll interval and proceeds. To see what Fleet serves, save
+the document as in step 1 of
+[Requalify after a Fleet schema change](#requalify-after-a-fleet-schema-change);
+the publisher's `-served` output ends with a `claim` line.
+
 **After Fleet requires the reference.** Claims written before Fleet required
 `deviceTypeRef` have none. Each is an `Update` on the next reconcile, which
 adds the reference in place; nothing needs to be done. A claim Fleet's
-admission refuses is `Quarantined/Rejected` with Fleet's message, for example
-when its DeviceType records a height other than the claim's rack units.
+admission still refuses, for a reason the plan could not see, is
+`Quarantined/Rejected` with Fleet's message.
 
 ## Requalify after a Fleet schema change
 

@@ -222,11 +222,12 @@ func newHarness() *harness {
 	createFacility(h.namespace)
 	Expect(k8sClient.Create(ctx, fixtureMapping(h.namespace))).To(Succeed())
 	h.r = &NetBoxSourceReconciler{
-		Client:     k8sClient,
-		APIReader:  k8sClient,
-		Fleet:      recordingFleetClient(h.recorder),
-		HTTPClient: h.server.Client(),
-		Now:        func() time.Time { return testNow },
+		Client:      k8sClient,
+		APIReader:   k8sClient,
+		Fleet:       recordingFleetClient(h.recorder),
+		HTTPClient:  h.server.Client(),
+		Now:         func() time.Time { return testNow },
+		ClaimSchema: servedClaimSchema(),
 	}
 	return h
 }
@@ -301,11 +302,12 @@ func (h *harness) startManager(secretResync ...time.Duration) ctrl.Manager {
 	})
 	Expect(err).NotTo(HaveOccurred())
 	r := &NetBoxSourceReconciler{
-		Client:     mgr.GetClient(),
-		APIReader:  mgr.GetAPIReader(),
-		Fleet:      h.r.Fleet,
-		HTTPClient: h.r.HTTPClient,
-		Now:        h.r.Now,
+		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
+		Fleet:       h.r.Fleet,
+		HTTPClient:  h.r.HTTPClient,
+		Now:         h.r.Now,
+		ClaimSchema: h.r.ClaimSchema,
 	}
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
 	mgrCtx, stop := context.WithCancel(ctx)

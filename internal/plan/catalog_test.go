@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"go.miloapis.com/netbox-provider/internal/fleet"
@@ -340,5 +341,165 @@ func TestDeviceTypeRefsAreAddedLaterAndNeverRemoved(t *testing.T) {
 	// Its claim keeps naming the Device's type too.
 	if c := candidate(t, plan.Build(withExisting(after, previous(t)...)), fleet.KindDeviceClaim, "dcim/devices/1000"); c.Action != plan.ActionUnchanged || field(t, c, "deviceTypeRef", "name") != field(t, d, "deviceTypeRef", "name") {
 		t.Fatalf("claim of a kept reference: %+v ref %v", c, field(t, c, "deviceTypeRef"))
+	}
+}
+
+// collide makes the type of device 1000, dcim/device-types/500, unwritable:
+// another NetBox type of its manufacturer gets the same model key.
+func collide(in plan.Input) plan.Input {
+	in.Snapshot.DeviceTypes = append(in.Snapshot.DeviceTypes, netbox.DeviceType{ID: 505, Model: "Example 1U Server rev B", Slug: "example_1u", Manufacturer: &netbox.NamedRef{ID: 50, Name: "Example Vendor"}})
+	device(in, 1008).DeviceType = &netbox.Ref{ID: 505}
+	return in
+}
+
+func TestStoredClaimKeepsItsTypeWhenTheTypeStopsBeingWritten(t *testing.T) {
+	// A planned slot: a claim that names its type, and no Device.
+	planned := func() plan.Input {
+		in := input(t)
+		device(in, 1000).Serial, device(in, 1000).Status = "", &netbox.Choice{Value: "planned"}
+		return in
+	}
+	var objs []unstructured.Unstructured
+	for _, c := range plan.Build(planned()).Candidates {
+		objs = append(objs, *applied(c.Object.DeepCopy()))
+	}
+	original := candidate(t, plan.Build(planned()), fleet.KindDeviceType, "dcim/device-types/500").Name
+	c := candidate(t, plan.Build(withExisting(collide(planned()), objs...)), fleet.KindDeviceClaim, "dcim/devices/1000")
+	if c.Action != plan.ActionUnchanged || field(t, c, "deviceTypeRef", "name") != original {
+		t.Fatalf("claim %+v ref %v", c, field(t, c, "deviceTypeRef"))
+	}
+}
+
+func TestExistingDeviceIsWrittenWhileItsClaimCannotNameAType(t *testing.T) {
+	// Records written before Fleet required a claim's type, while the type
+	// was not in the catalog: the claim and the Device name none.
+	before := input(t)
+	before.Snapshot.Manufacturers = nil
+	var objs []unstructured.Unstructured
+	for _, c := range plan.Build(before).Candidates {
+		if c.Kind == fleet.KindDevice && c.Source == "dcim/devices/1002" {
+			continue // never created
+		}
+		objs = append(objs, *applied(c.Object.DeepCopy()))
+	}
+	// The type is still not written, and NetBox changes the Device.
+	after := input(t)
+	after.Snapshot.Manufacturers = nil
+	device(after, 1000).AssetTag = "SYNTH-ASSET-0099"
+	p := plan.Build(withExisting(after, objs...))
+	claim := candidate(t, p, fleet.KindDeviceClaim, "dcim/devices/1000")
+	if claim.Action != plan.ActionUnresolved || claim.Reason != plan.ReasonDeviceTypeUnavailable {
+		t.Fatalf("claim %+v", claim)
+	}
+	d := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
+	if d.Action != plan.ActionUpdate || field(t, d, "assetTag") != "SYNTH-ASSET-0099" || field(t, d, "deviceTypeRef") != nil {
+		t.Fatalf("existing device %+v", d)
+	}
+	// A Device that does not exist yet still waits for a claim that can.
+	if d := candidate(t, p, fleet.KindDevice, "dcim/devices/1002"); d.Action != plan.ActionUnresolved || d.Reason != plan.ReasonDependencyBlocked {
+		t.Fatalf("new device %+v", d)
+	}
+}
+
+func TestClaimMustFitTheTypeFleetChecks(t *testing.T) {
+	// Device 1007 is placed in rack units, 1U high. Its existing Device names
+	// a type this plan does not write, so the claim names that type.
+	in := input(t)
+	planned := plan.Build(in)
+	stored := *applied(candidate(t, planned, fleet.KindDevice, "dcim/devices/1007").Object.DeepCopy())
+	_ = unstructured.SetNestedField(stored.Object, map[string]any{"name": "example-operator-type"}, "spec", "deviceTypeRef")
+	model := func(height float64, deleting bool) unstructured.Unstructured {
+		obj := object(fleet.KindDeviceType, "example-operator-type", map[string]any{"model": "example-2u-switch", "modelShape": map[string]any{"heightUnits": height}}, nil)
+		if deleting {
+			now := metav1.Now()
+			obj.SetDeletionTimestamp(&now)
+		}
+		return obj
+	}
+	claim := func(objs ...unstructured.Unstructured) *plan.Candidate {
+		return candidate(t, plan.Build(withExisting(input(t), objs...)), fleet.KindDeviceClaim, "dcim/devices/1007")
+	}
+	for name, tc := range map[string]struct {
+		objs           []unstructured.Unstructured
+		reason, phrase string
+	}{
+		"a different height": {[]unstructured.Unstructured{stored, model(2, false)}, plan.ReasonDeviceTypeHeightMismatch, "spans 1U but DeviceType example-operator-type records 2U"},
+		"a missing type":     {[]unstructured.Unstructured{stored}, plan.ReasonDeviceTypeUnavailable, "does not exist"},
+		"a deleting type":    {[]unstructured.Unstructured{stored, model(1, true)}, plan.ReasonDeviceTypeUnavailable, "is being deleted"},
+	} {
+		if c := claim(tc.objs...); c.Action != plan.ActionUnresolved || c.Reason != tc.reason || !strings.Contains(c.Message, tc.phrase) {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	// A fitting type is named. The claim is then held only with its Device,
+	// which NetBox moved to another type.
+	if c := claim(stored, model(1, false)); c.Reason != plan.ReasonDependencyBlocked || field(t, c, "deviceTypeRef", "name") != "example-operator-type" {
+		t.Fatalf("a fitting type: %+v", c)
+	}
+	// A stored claim that already names the type is not checked again:
+	// Fleet's admission checks only a create or a changed reference.
+	written := *applied(candidate(t, plan.Build(withExisting(input(t), stored, model(1, false))), fleet.KindDeviceClaim, "dcim/devices/1007").Object.DeepCopy())
+	if c := claim(stored, model(2, false), written); c.Reason == plan.ReasonDeviceTypeHeightMismatch || field(t, c, "deviceTypeRef", "name") != "example-operator-type" {
+		t.Fatalf("an unchanged reference: %+v", c)
+	}
+}
+
+func TestStoredClaimWithoutATypeIsNeverRewrittenWithoutOne(t *testing.T) {
+	// A claim and Device an earlier release wrote, before Fleet required a
+	// claim to name its type: neither names one, and the type was never
+	// written.
+	var objs []unstructured.Unstructured
+	for _, c := range plan.Build(input(t)).Candidates {
+		obj := applied(c.Object.DeepCopy())
+		if c.Source == "dcim/devices/1000" && (c.Kind == fleet.KindDeviceClaim || c.Kind == fleet.KindDevice) {
+			unstructured.RemoveNestedField(obj.Object, "spec", "deviceTypeRef")
+			unstructured.RemoveNestedField(obj.Object, "spec", "expectedSerial")
+			obj = applied(obj)
+		}
+		if c.Source != "dcim/device-types/500" {
+			objs = append(objs, *obj)
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(*plan.Input)
+		// unresolved is the claim's reason; empty means the device has no
+		// candidates, so its stored records are kept as they are.
+		unresolved, record string
+	}{
+		"the type has no model": {func(in *plan.Input) {
+			for i := range in.Snapshot.DeviceTypes {
+				if in.Snapshot.DeviceTypes[i].ID == 500 {
+					in.Snapshot.DeviceTypes[i].Model = ""
+				}
+			}
+		}, "", plan.ReasonModelAbsent},
+		"the type's manufacturer is not written": {func(in *plan.Input) { in.Snapshot.Manufacturers = nil }, plan.ReasonDeviceTypeUnavailable, ""},
+	} {
+		in := input(t)
+		tc.change(&in)
+		p := plan.Build(withExisting(in, objs...))
+		for _, c := range p.Candidates {
+			if c.Source == "dcim/device-types/500" && (c.Action == plan.ActionCreate || c.Action == plan.ActionUpdate) {
+				t.Fatalf("%s: type %+v", name, c)
+			}
+			if c.Kind == fleet.KindDeviceClaim && (c.Action == plan.ActionCreate || c.Action == plan.ActionUpdate) && field(t, c, "deviceTypeRef", "name") == nil {
+				t.Fatalf("%s: a claim is written without a type: %+v", name, c)
+			}
+		}
+		if tc.unresolved != "" {
+			claim := candidate(t, p, fleet.KindDeviceClaim, "dcim/devices/1000")
+			if claim.Action != plan.ActionUnresolved || claim.Reason != tc.unresolved || field(t, claim, "deviceTypeRef") != nil {
+				t.Fatalf("%s: claim %+v", name, claim)
+			}
+			continue
+		}
+		for _, c := range p.Candidates {
+			if c.Source == "dcim/devices/1000" {
+				t.Fatalf("%s: %+v", name, c)
+			}
+		}
+		if got := outcomes(p)["record dcim/devices/1000"]; got.reason != tc.record {
+			t.Fatalf("%s: record %+v", name, got)
+		}
 	}
 }

@@ -622,6 +622,14 @@ spec:
                 properties:
                   lastAttemptAt: {type: string, format: date-time}
                   lastAttemptEndpoint: {type: string, maxLength: 2048}
+                  lastCredential:
+                    type: object
+                    required: [sentAt, endpoint, secretVersionSHA256]
+                    properties:
+                      sentAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      secretVersionSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                      accepted: {type: boolean}
                   tls:
                     type: object
                     required: [observedAt, endpoint, publicKeySHA256]

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,9 +23,12 @@ var pins = []struct {
 	{fleet.UUIDCompletionProjectSchema, "v0.0.4", true},
 	{fleet.ClaimModelProjectSchema, "claim-model", false},
 	{fleet.ClaimModelUUIDCompletionProjectSchema, "claim-model", true},
-	{fleet.CredentialProjectSchema, "main-f8698013", false},
-	{fleet.CredentialUUIDCompletionProjectSchema, "main-f8698013", true},
 }
+
+// claimModel lists the pins whose document serves a DeviceClaim that names
+// its DeviceType. A source writes nothing under the others, even where its
+// pin qualifies the Device schema.
+var claimModel = map[string]bool{fleet.ClaimModelProjectSchema: true, fleet.ClaimModelUUIDCompletionProjectSchema: true}
 
 // Each document qualifies under its own pin and no other.
 func TestQualification(t *testing.T) {
@@ -47,13 +51,19 @@ func TestQualification(t *testing.T) {
 
 // The digests a served document reports are those Qualify compares.
 func TestProjectSchemaDigests(t *testing.T) {
-	data, err := json.Marshal(publishedSchema("main-f8698013", uuidCompletionPatch()))
+	data, err := json.Marshal(publishedSchema("claim-model", uuidCompletionPatch()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	combined, _, metadata, err := fleet.ProjectSchemaDigests(data)
-	if err != nil || combined != fleet.CredentialUUIDCompletionProjectSchema || metadata != "af3230fdcd460d542a2a300e92e8bc110de9c7fd9f43391445007c8f8f7eef2b" {
+	if err != nil || combined != fleet.ClaimModelUUIDCompletionProjectSchema || metadata != "af3230fdcd460d542a2a300e92e8bc110de9c7fd9f43391445007c8f8f7eef2b" {
 		t.Fatalf("%s %s %v", combined, metadata, err)
+	}
+	if err := fleet.CheckClaimDocument(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := fleet.CheckClaimDocument([]byte(`{"openapi":"3.0.0"}`)); err == nil || errors.Is(err, fleet.ErrClaimSchemaPredatesModel) {
+		t.Fatalf("a document without DeviceClaim: %v", err)
 	}
 	if _, _, _, err := fleet.ProjectSchemaDigests([]byte(`{"openapi":"3.0.0"}`)); err == nil {
 		t.Fatal("a document without the inventory routes has digests")
@@ -90,6 +100,10 @@ func testQualification(t *testing.T, document *spec3.OpenAPI, accepted string, o
 		}
 	}
 	check(accepted, "")
+	claimErr := reader.CheckClaimSchema(t.Context())
+	if want := claimModel[accepted]; (want && claimErr != nil) || (!want && !errors.Is(claimErr, fleet.ErrClaimSchemaPredatesModel)) {
+		t.Fatalf("claim schema: %v", claimErr)
+	}
 	for _, other := range others {
 		check(other, "inventory pin mismatch")
 	}

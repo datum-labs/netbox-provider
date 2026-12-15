@@ -1,6 +1,8 @@
 // Command publish reproduces Fleet's published OpenAPI document for Device,
-// Cable and PowerFeed from a reviewed inventory manifest, without a cluster.
-// With -served it instead prints the digests of a document a server returned.
+// Cable, PowerFeed and DeviceClaim from a reviewed inventory manifest, without
+// a cluster.
+// With -served it instead prints the digests of a document a server returned,
+// and whether its DeviceClaim is the shape this controller writes.
 package main
 
 import (
@@ -23,9 +25,8 @@ import (
 // manifests are the reviewed Fleet inventory manifests, by name, with their
 // SHA-256. test/fleet/README.md records where each came from.
 var manifests = map[string][2]string{
-	"v0.0.4":        {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
-	"claim-model":   {"../crds/fleet.datumapis.com.yaml", "faa5a8206e68afeaac276366d4324e1a355137cf564da879e72a2525db33850c"},
-	"main-f8698013": {"fleet-main-f8698013.yaml", "dc408a43d8438fde21238662d10bf4a71629e2d8764047aa170408ceb437731b"},
+	"v0.0.4":      {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
+	"claim-model": {"../crds/fleet.datumapis.com.yaml", "559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414"},
 }
 
 const uuidCompletionPath = "device-uuid-completion.patch.json"
@@ -74,7 +75,7 @@ func publishedSchema(release string, devicePatch jsonpatch.Patch) *spec3.OpenAPI
 			}
 		}
 		switch crd.Name {
-		case "devices.fleet.datumapis.com", "cables.fleet.datumapis.com", "powerfeeds.fleet.datumapis.com":
+		case "devices.fleet.datumapis.com", "cables.fleet.datumapis.com", "powerfeeds.fleet.datumapis.com", "deviceclaims.fleet.datumapis.com":
 		default:
 			continue
 		}
@@ -85,8 +86,8 @@ func publishedSchema(release string, devicePatch jsonpatch.Patch) *spec3.OpenAPI
 		}
 		documents = append(documents, doc)
 	}
-	if len(documents) != 3 {
-		panic("expected three Fleet CRDs")
+	if len(documents) != 4 {
+		panic("expected four Fleet CRDs")
 	}
 	merged, err := builder.MergeSpecsV3(documents...)
 	if err != nil {
@@ -104,7 +105,7 @@ func uuidCompletionPatch() jsonpatch.Patch {
 }
 
 func main() {
-	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model or main-f8698013")
+	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4 or claim-model")
 	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
 	digests := flag.Bool("digests", false, "print the document's combined, inventory and metadata digests instead of the document")
 	served := flag.String("served", "", "print the digests of this file, a document a server returned, and build nothing")
@@ -134,4 +135,9 @@ func main() {
 		panic(err)
 	}
 	fmt.Printf("combined %s\ninventory %s\nmetadata %s\n", combined, inventory, metadata)
+	claim := "qualified"
+	if err := fleet.CheckClaimDocument(data); err != nil {
+		claim = err.Error()
+	}
+	fmt.Printf("claim %s\n", claim)
 }

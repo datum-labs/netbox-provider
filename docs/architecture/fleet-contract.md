@@ -20,7 +20,13 @@ The schema is Fleet's target inventory schema from
 | [datum-cloud/fleet#134](https://github.com/datum-cloud/fleet/pull/134) | Merged | Adds `patch` to the importer role on every inventory kind, for server-side apply. |
 | [datum-cloud/fleet#110](https://github.com/datum-cloud/fleet/pull/110) | Merged | `identity.unidentified` and `identity.unidentifiedReason`: a Device with no recorded hardware identity. A Fleet deployment without it rejects such Devices, so they are quarantined and their cables blocked. |
 | [datum-cloud/fleet#373](https://github.com/datum-cloud/fleet/pull/373) | Merged into `feat/manual-inventory-records` | A Cable end's `breakoutLane`. A Fleet deployment without it prunes the field: a cable on a breakout lane then lands as a whole-port end, a NetBox cable joining two lanes of one port is rejected as one termination used twice, and those Cables are re-applied on every reconcile. |
-| [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682) | Open | A DeviceClaim names its DeviceType in `deviceTypeRef` and its serial in `expectedSerial`, replacing `expectedIdentity`. Fleet's admission refuses a claim whose DeviceType does not exist or, for `RackUnits` placement, records another height. A Fleet deployment without it requires `expectedIdentity`, so every claim write is rejected and quarantined, and its Device blocked. |
+| [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682) | Merged into `main`, not yet in a release | A DeviceClaim names its DeviceType in `deviceTypeRef` and its serial in `expectedSerial`, replacing `expectedIdentity`. Fleet's admission refuses a claim whose DeviceType does not exist or, for `RackUnits` placement, records another height. A Fleet deployment without it requires `expectedIdentity`. Before any write, a source in `Create` mode reads the DeviceClaim schema Fleet serves; until it has `deviceTypeRef` and no `expectedIdentity`, the source writes nothing and reports `ClaimSchemaUnqualified`. |
+
+The DeviceClaim check reads Fleet's project OpenAPI v3 document for
+`fleet.datumapis.com/v1alpha1`, which every authenticated caller may read. It
+is separate from the [physical schema pin](physical-reconciliation.md), which
+covers only Device, Cable and PowerFeed, so it moves no pin. It needs an
+`https` Fleet endpoint; the manager does not start without one.
 
 A Fleet deployment older than #105 requires authorship metadata that this
 controller does not send, so its creates are rejected. That is a definite

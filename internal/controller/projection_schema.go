@@ -12,6 +12,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// ClaimSchemaChecker reports whether Fleet serves the DeviceClaim shape this
+// controller writes. fleet.ProjectSchema implements it.
+type ClaimSchemaChecker interface {
+	CheckClaimSchema(ctx context.Context) error
+}
+
+func (r *NetBoxSourceReconciler) checkClaimSchema(ctx context.Context) error {
+	if r.ClaimSchema == nil {
+		return errors.New("physical Fleet claim schema reader unavailable")
+	}
+	return r.ClaimSchema.CheckClaimSchema(ctx)
+}
+
 func (r *NetBoxSourceReconciler) checkPhysicalSchema(ctx context.Context) error {
 	unqualified := errors.New("physical inventory schema is unavailable or unqualified for Fleet")
 	switch r.PhysicalFleetSchemaMode {

@@ -37,6 +37,7 @@ func startReviewedProjectionEnvironment() *envtest.Environment {
 	DeferCleanup(func() { cfg, k8sClient = previousConfig, previousClient; Expect(server.Stop()).To(Succeed()) })
 	k8sClient, err = client.New(cfg, client.Options{Scheme: testScheme})
 	Expect(err).NotTo(HaveOccurred())
+	awaitServedClaims(Succeed())
 	return server
 }
 
@@ -272,7 +273,7 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(source.Status.PendingReleases[0].UID).To(Equal(string(rack.GetUID())))
 		Expect(condition(source, "Concurrent").Message).To(Equal("keep"))
 		h.recorder = &writeRecorder{}
-		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), SharedWrite: h.r.SharedWrite}
+		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), SharedWrite: h.r.SharedWrite, ClaimSchema: h.r.ClaimSchema}
 		syntheticProfile(h)
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())

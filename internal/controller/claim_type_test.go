@@ -7,9 +7,11 @@ import (
 	"slices"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -38,6 +40,7 @@ func startLegacyClaimEnvironment() func() {
 	DeferCleanup(func() { cfg, k8sClient = previousConfig, previousClient; Expect(server.Stop()).To(Succeed()) })
 	k8sClient, err = client.New(cfg, client.Options{Scheme: testScheme})
 	Expect(err).NotTo(HaveOccurred())
+	awaitServedClaims(MatchError(fleet.ErrClaimSchemaPredatesModel))
 	return func() {
 		options := envtest.CRDInstallOptions{Paths: []string{filepath.Join("..", "..", "test", "fleet", "crds", "fleet.datumapis.com.yaml")}, ErrorIfPathMissing: true}
 		Expect(envtest.ReadCRDFiles(&options)).To(Succeed())
@@ -55,7 +58,20 @@ func startLegacyClaimEnvironment() func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: current.Name}, live)).To(Succeed())
 		Expect(unstructured.SetNestedField(live.Object, versions["versions"], "spec", "versions")).To(Succeed())
 		Expect(k8sClient.Update(ctx, live)).To(Succeed())
+		awaitServedClaims(Succeed())
 	}
+}
+
+// expectClaimSchemaHold asserts the last reconcile wrote nothing and says why.
+func expectClaimSchemaHold(h *harness, result ctrl.Result) {
+	Expect(h.recorder.Applies()).To(BeEmpty())
+	Expect(result.RequeueAfter).To(Equal(pollInterval))
+	s := h.source()
+	for _, kind := range []string{ConditionApplied, ConditionReady} {
+		Expect(condition(s, kind).Reason).To(Equal(ReasonClaimSchemaUnqualified), kind)
+		Expect(condition(s, kind).Message).To(ContainSubstring("physical Fleet claim schema predates deviceTypeRef; deploy Fleet with fleet#682 first"), kind)
+	}
+	Expect(condition(s, ConditionReady).Status).To(Equal(metav1.ConditionFalse))
 }
 
 func claims(h *harness) map[string]unstructured.Unstructured {
@@ -94,6 +110,24 @@ var _ = Describe("DeviceClaim hardware model", func() {
 		}
 	})
 
+	It("writes nothing while Fleet serves a DeviceClaim that cannot name its DeviceType", func() {
+		swap := startLegacyClaimEnvironment()
+		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+		result, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		expectClaimSchemaHold(h, result)
+		for _, kind := range fleet.WriteKinds {
+			Expect(h.list(kind)).To(BeEmpty(), kind)
+		}
+
+		// Once Fleet serves the claim this release writes, the sync proceeds.
+		swap()
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied))
+		Expect(claims(h)).To(HaveLen(5))
+	})
+
 	It("repairs, in place, claims and Devices written before Fleet required a claim to name its DeviceType", func() {
 		swap := startLegacyClaimEnvironment()
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
@@ -128,6 +162,16 @@ var _ = Describe("DeviceClaim hardware model", func() {
 		before := claims(h)
 		Expect(before).To(HaveLen(5))
 
+		// Until Fleet is upgraded, the source holds and the claims stay as
+		// they are.
+		result, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		expectClaimSchemaHold(h, result)
+		for name, claim := range claims(h) {
+			stored := before[name]
+			Expect(claim.GetResourceVersion()).To(Equal(stored.GetResourceVersion()), name)
+		}
+
 		// Fleet is upgraded: the stored claims lose expectedIdentity, which the
 		// schema no longer declares, and carry no deviceTypeRef.
 		swap()
@@ -142,7 +186,7 @@ var _ = Describe("DeviceClaim hardware model", func() {
 		}).Should(BeEmpty())
 
 		writes := len(h.recorder.Applies())
-		_, err := h.reconcile()
+		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
 		s := h.source()
 		Expect(condition(s, ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", s.Status.Records)

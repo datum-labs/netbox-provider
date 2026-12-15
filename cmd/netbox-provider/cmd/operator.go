@@ -136,6 +136,12 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 				return fmt.Errorf("creating Fleet client: %w", err)
 			}
 
+			// Every source in Create mode reads the served DeviceClaim schema
+			// before it writes, whatever the physical schema mode.
+			claimSchema, err := fleet.NewProjectSchema(fleetCfg)
+			if err != nil {
+				return fmt.Errorf("reading the project OpenAPI of Fleet: %w", err)
+			}
 			var projectSchema *fleet.ProjectSchema
 			switch serverConfig.Fleet.PhysicalFleetSchemaMode {
 			case fleet.ProjectOpenAPIV3:
@@ -157,6 +163,7 @@ func newOperatorCommand(info BuildInfo) *cobra.Command {
 			if err = (&controller.NetBoxSourceReconciler{
 				SharedWrite:             shared,
 				PhysicalFleetSchemaMode: serverConfig.Fleet.PhysicalFleetSchemaMode, ProjectSchema: projectSchema,
+				ClaimSchema:       claimSchema,
 				Client:            mgr.GetClient(),
 				APIReader:         mgr.GetAPIReader(),
 				Fleet:             fleetClient,

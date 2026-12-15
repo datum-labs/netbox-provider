@@ -80,7 +80,7 @@ var _ = Describe("another writer between plan and apply", func() {
 		rack := get(h, fleet.KindRack, rackName)
 		Expect(rack.GetAnnotations()[plan.AnnotationAppliedDigest]).To(Equal(plan.UnconfirmedCreateDigest))
 		h.recorder = &writeRecorder{}
-		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), Now: func() time.Time { return testNow.Add(time.Hour) }}
+		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), Now: func() time.Time { return testNow.Add(time.Hour) }, ClaimSchema: h.r.ClaimSchema}
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(recordFor(h.source(), "dcim/racks/100", fleet.KindRack).Reason).To(Equal("UnconfirmedCreate"))

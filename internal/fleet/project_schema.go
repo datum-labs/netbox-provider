@@ -31,20 +31,14 @@ const (
 	// Device UUID completion patch.
 	UUIDCompletionProjectSchema = "35f985b50498c1403d10af1b7d6b40d36d0f63188a1543d66a7711353b545da8"
 	CandidateProjectSchema      = "f3d2bc440f3283934b3156fca20617886c23529271cd6dc3888a8d18ed5ba002"
-	// ClaimModelProjectSchema is Fleet at datum-cloud/fleet#682's head
-	// ac1ae7df, where a DeviceClaim names its DeviceType and a Device names
-	// its function.
-	ClaimModelProjectSchema = "a63bbcd925466429eee164e4a4a591ce9bab67669a46da4e2d5cd4fe933a27bb"
+	// ClaimModelProjectSchema is Fleet main at the merge of
+	// datum-cloud/fleet#682, 8ff96af1: a DeviceClaim names its DeviceType, a
+	// Device names its function, and Device status records drives that are
+	// absent and the last BMC credential sent.
+	ClaimModelProjectSchema = "e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8"
 	// ClaimModelUUIDCompletionProjectSchema is ClaimModelProjectSchema with
 	// the Device UUID completion patch.
-	ClaimModelUUIDCompletionProjectSchema = "906ddde8d7664528531e2823e84dbf8263568f4659ee717814d313999babd02e"
-	// CredentialProjectSchema is Fleet main at f8698013, which adds the last
-	// BMC credential sent to Device status. A merge of #682 into that main
-	// serves the same Device, Cable and PowerFeed components.
-	CredentialProjectSchema = "e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8"
-	// CredentialUUIDCompletionProjectSchema is CredentialProjectSchema with
-	// the Device UUID completion patch.
-	CredentialUUIDCompletionProjectSchema = "7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8"
+	ClaimModelUUIDCompletionProjectSchema = "7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8"
 )
 
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
@@ -60,10 +54,8 @@ var reviewedPins = map[string][2]string{
 	ReviewedProjectSchema:                 {"e86fc89967569bad74abe64e2495eded308c829b5de773a8f868d3d215432948", kubernetesMetadata},
 	UUIDCompletionProjectSchema:           {"6a0ef525f16ec14a5c49082bd341ea830531654889e5560f3f1912edc3fe96b1", kubernetesMetadata},
 	CandidateProjectSchema:                {"a8662cd1dbfff5200a56bb0e767dbba4abc4c281d3ad4ac9efa9c52434c87f83", "d4fd2de6016efb40df449cecf179650df36bcbe42e6f958c3d05e5ea981dedea"},
-	ClaimModelProjectSchema:               {"bd60485e4516841b5dd50c2d254cfd83c39274483aca17844a0efc7ed77191dd", kubernetesMetadata},
-	ClaimModelUUIDCompletionProjectSchema: {"faf2d4aad3fa95f13a5c892904cf83f7ae0f546b1e29700e99ffbff3d4d714d8", kubernetesMetadata},
-	CredentialProjectSchema:               {"5c7928d5386db4fa0cf4d54053c0d98f2acc3102d07245fcd43bbc26320f57eb", kubernetesMetadata},
-	CredentialUUIDCompletionProjectSchema: {"2297e083cee0c6f8f34f848d84a5caf9f3e7bab6c480cbad75fc29eefcf39c5b", kubernetesMetadata},
+	ClaimModelProjectSchema:               {"5c7928d5386db4fa0cf4d54053c0d98f2acc3102d07245fcd43bbc26320f57eb", kubernetesMetadata},
+	ClaimModelUUIDCompletionProjectSchema: {"2297e083cee0c6f8f34f848d84a5caf9f3e7bab6c480cbad75fc29eefcf39c5b", kubernetesMetadata},
 }
 
 type ProjectSchema struct {
@@ -90,46 +82,101 @@ func (reader *ProjectSchema) Qualify(ctx context.Context, pin string) error {
 	if _, ok := reviewedPins[pin]; !ok {
 		return errors.New(diagnostic + "unreviewed configured pin")
 	}
+	data, err := reader.document(ctx)
+	if err != nil {
+		return err
+	}
+	return qualifyDocument(data, pin)
+}
+
+// ErrClaimSchemaPredatesModel is returned when Fleet serves a DeviceClaim
+// that does not name its DeviceType, as before datum-cloud/fleet#682. Every
+// claim this controller writes would be refused there.
+var ErrClaimSchemaPredatesModel = errors.New("physical Fleet claim schema predates deviceTypeRef; deploy Fleet with fleet#682 first")
+
+// CheckClaimSchema reads the document Fleet serves and checks its DeviceClaim
+// spec has deviceTypeRef and no expectedIdentity, the shape this controller
+// writes. It is separate from Qualify: no pin covers DeviceClaim.
+func (reader *ProjectSchema) CheckClaimSchema(ctx context.Context) error {
+	if reader == nil {
+		return errors.New(diagnostic + "reader unavailable")
+	}
+	data, err := reader.document(ctx)
+	if err != nil {
+		return err
+	}
+	return CheckClaimDocument(data)
+}
+
+// CheckClaimDocument is CheckClaimSchema for a document already read.
+func CheckClaimDocument(data []byte) error {
+	var document map[string]any
+	problems, err := strictjson.UnmarshalStrict(data, &document)
+	if err != nil || len(problems) != 0 {
+		return errors.New(diagnostic + "invalid JSON document")
+	}
+	var spec map[string]any
+	found := 0
+	for _, raw := range objectAt(document, "components", "schemas") {
+		component, _ := raw.(map[string]any)
+		gvks, _ := component["x-kubernetes-group-version-kind"].([]any)
+		for _, rawGVK := range gvks {
+			if gvk, _ := rawGVK.(map[string]any); exactGVK(gvk, KindDeviceClaim) {
+				spec = objectAt(component, "properties", "spec", "properties")
+				found++
+			}
+		}
+	}
+	if found != 1 || spec == nil {
+		return errors.New(diagnostic + "DeviceClaim schema not found")
+	}
+	if spec["deviceTypeRef"] == nil || spec["expectedIdentity"] != nil {
+		return ErrClaimSchemaPredatesModel
+	}
+	return nil
+}
+
+func (reader *ProjectSchema) document(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reader.endpoint, nil)
 	if err != nil {
-		return errors.New(diagnostic + "invalid request configuration")
+		return nil, errors.New(diagnostic + "invalid request configuration")
 	}
 	req.Header.Set("Accept", "application/json")
 	response, err := reader.client.Do(req)
 	if err != nil {
 		var certificate *tls.CertificateVerificationError
 		if errors.As(err, &certificate) {
-			return errors.New(diagnostic + "TLS certificate verification failed")
+			return nil, errors.New(diagnostic + "TLS certificate verification failed")
 		}
-		return errors.New(diagnostic + "TLS/transport request failed")
+		return nil, errors.New(diagnostic + "TLS/transport request failed")
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusForbidden {
-		return errors.New("project OpenAPI GET forbidden")
+		return nil, errors.New("project OpenAPI GET forbidden")
 	}
 	if response.StatusCode == http.StatusUnauthorized {
-		return errors.New("project OpenAPI GET unauthenticated")
+		return nil, errors.New("project OpenAPI GET unauthenticated")
 	}
 	if response.StatusCode != http.StatusOK {
 		if response.StatusCode >= 100 && response.StatusCode <= 599 {
-			return fmt.Errorf(diagnostic+"HTTP status %d", response.StatusCode)
+			return nil, fmt.Errorf(diagnostic+"HTTP status %d", response.StatusCode)
 		}
-		return errors.New(diagnostic + "unexpected HTTP status")
+		return nil, errors.New(diagnostic + "unexpected HTTP status")
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
-		return errors.New(diagnostic + "unexpected media type")
+		return nil, errors.New(diagnostic + "unexpected media type")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxSchemaBytes+1))
 	if err != nil {
-		return errors.New(diagnostic + "response read failed")
+		return nil, errors.New(diagnostic + "response read failed")
 	}
 	if len(data) > maxSchemaBytes {
-		return errors.New(diagnostic + "document too large")
+		return nil, errors.New(diagnostic + "document too large")
 	}
-	return qualifyDocument(data, pin)
+	return data, nil
 }
 
 func objectAt(object map[string]any, path ...string) map[string]any {

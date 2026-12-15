@@ -44,6 +44,9 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 	if err := r.checkPhysicalSchema(ctx); err != nil {
 		return hold("physical Fleet schema unqualified")
 	}
+	if err := r.checkClaimSchema(ctx); err != nil {
+		return hold(err.Error())
+	}
 	read := func() (*sharedObservation, error) {
 		return readShared(ctx, r.APIReader, r.Fleet, pins.ObservePins, r.HTTPClient, r)
 	}
