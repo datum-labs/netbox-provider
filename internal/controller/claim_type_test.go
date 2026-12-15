@@ -62,6 +62,38 @@ func startLegacyClaimEnvironment() func() {
 	}
 }
 
+// writeLegacyRecords applies every record the plan creates as an earlier
+// release did, before Fleet required a claim to name its DeviceType: claims
+// carry expectedIdentity and no deviceTypeRef, and the Devices of the given
+// sources were written before their type.
+func writeLegacyRecords(p *plan.Plan, untyped ...string) {
+	for _, kind := range fleet.WriteKinds {
+		for _, c := range p.Candidates {
+			if c.Kind != kind || c.Action != plan.ActionCreate {
+				continue
+			}
+			obj := c.Object.DeepCopy()
+			spec := obj.Object["spec"].(map[string]any)
+			switch {
+			case kind == fleet.KindDeviceClaim:
+				expected := map[string]any{"manufacturer": "Example Vendor", "model": "Example legacy model"}
+				if serial, ok := spec["expectedSerial"]; ok {
+					expected["serial"] = serial
+				}
+				delete(spec, "deviceTypeRef")
+				delete(spec, "expectedSerial")
+				spec["expectedIdentity"] = expected
+			case kind == fleet.KindDevice && slices.Contains(untyped, c.Source):
+				delete(spec, "deviceTypeRef")
+			}
+			annotations := obj.GetAnnotations()
+			annotations[plan.AnnotationAppliedDigest] = plan.AppliedDigest(obj)
+			obj.SetAnnotations(annotations)
+			Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(plan.FieldManager))).To(Succeed(), c.Key())
+		}
+	}
+}
+
 // expectClaimSchemaHold asserts the last reconcile wrote nothing and says why.
 func expectClaimSchemaHold(h *harness, result ctrl.Result) {
 	Expect(h.recorder.Applies()).To(BeEmpty())
@@ -133,32 +165,7 @@ var _ = Describe("DeviceClaim hardware model", func() {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
 		// What an earlier release of this controller applied: claims with
 		// expectedIdentity, and a Device written before its type.
-		p := fixturePlan(h)
-		for _, kind := range fleet.WriteKinds {
-			for _, c := range p.Candidates {
-				if c.Kind != kind || c.Action != plan.ActionCreate {
-					continue
-				}
-				obj := c.Object.DeepCopy()
-				spec := obj.Object["spec"].(map[string]any)
-				switch {
-				case kind == fleet.KindDeviceClaim:
-					expected := map[string]any{"manufacturer": "Example Vendor", "model": "Example legacy model"}
-					if serial, ok := spec["expectedSerial"]; ok {
-						expected["serial"] = serial
-					}
-					delete(spec, "deviceTypeRef")
-					delete(spec, "expectedSerial")
-					spec["expectedIdentity"] = expected
-				case kind == fleet.KindDevice && c.Source == "dcim/devices/1000":
-					delete(spec, "deviceTypeRef")
-				}
-				annotations := obj.GetAnnotations()
-				annotations[plan.AnnotationAppliedDigest] = plan.AppliedDigest(obj)
-				obj.SetAnnotations(annotations)
-				Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(plan.FieldManager))).To(Succeed(), c.Key())
-			}
-		}
+		writeLegacyRecords(fixturePlan(h), "dcim/devices/1000")
 		before := claims(h)
 		Expect(before).To(HaveLen(5))
 
@@ -218,6 +225,58 @@ var _ = Describe("DeviceClaim hardware model", func() {
 
 		// The next sync finds nothing to repair.
 		writes = len(h.recorder.Applies())
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(h.recorder.Applies()[writes:]).To(BeEmpty())
+	})
+
+	It("holds the shared pinned-site source while Fleet serves a DeviceClaim that cannot name its DeviceType, then repairs its claims in place", func() {
+		swap := startLegacyClaimEnvironment()
+		h := pinnedSitesHarness(1, 2)
+		source := h.source()
+		var mapping netboxv1alpha1.NetBoxMapping
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &mapping)).To(Succeed())
+		reader, err := netbox.New(netbox.Config{BaseURL: h.server.RootURL(), Token: testToken, Scheme: "Bearer", HTTPClient: h.server.Client()})
+		Expect(err).NotTo(HaveOccurred())
+		snapshot, err := reader.Snapshot(ctx, netbox.Scope{SiteIDs: source.Spec.Scope.SiteIDs}, testNow)
+		Expect(err).NotTo(HaveOccurred())
+		existing, err := h.r.observeFleet(ctx, h.namespace)
+		Expect(err).NotTo(HaveOccurred())
+		seed := plan.Build(plan.Input{System: testSystem, Namespace: h.namespace, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing})
+		writeLegacyRecords(seed)
+		before := claims(h)
+		// Site 2's device is placed in the site; site 1's needs a rack.
+		Expect(before).To(HaveLen(1))
+		pins, mappingRV := pinSites(h)
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+
+		// The shared source holds, and nothing in Fleet changes.
+		versions := fleetVersions(h)
+		result, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		expectClaimSchemaHold(h, result)
+		Expect(fleetVersions(h)).To(Equal(versions))
+
+		// Fleet is upgraded: one sync adds each claim's reference in place,
+		// and the next writes nothing.
+		swap()
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", h.source().Status.Records)
+		after := claims(h)
+		Expect(after).To(HaveLen(len(before)))
+		for name, claim := range after {
+			stored := before[name]
+			Expect(claim.GetUID()).To(Equal(stored.GetUID()), "updated in place, never recreated")
+			ref, _, _ := unstructured.NestedString(claim.Object, "spec", "deviceTypeRef", "name")
+			Expect(ref).To(Equal(typeName("500")), name)
+		}
+		Expect(h.recorder.Applies()).NotTo(BeEmpty())
+		// A second pass may add physical leaves the ordinary seed lacked; the
+		// one after it finds nothing to write.
+		_, err = h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		writes := len(h.recorder.Applies())
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(h.recorder.Applies()[writes:]).To(BeEmpty())

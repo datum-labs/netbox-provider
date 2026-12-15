@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"go.miloapis.com/netbox-provider/internal/fleet"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +24,16 @@ func (r *NetBoxSourceReconciler) checkClaimSchema(ctx context.Context) error {
 		return errors.New("physical Fleet claim schema reader unavailable")
 	}
 	return r.ClaimSchema.CheckClaimSchema(ctx)
+}
+
+// holdForClaimSchema records that a source writes nothing because Fleet does
+// not serve the DeviceClaim this release writes. The ordinary and shared
+// paths report it alike.
+func holdForClaimSchema(set func(kind string, state metav1.ConditionStatus, reason, message string), err error) {
+	message := "no Fleet writes until Fleet serves the DeviceClaim this release writes: " + err.Error()
+	set(ConditionApplied, metav1.ConditionUnknown, ReasonClaimSchemaUnqualified, message)
+	set(ConditionCableReferencesDelivered, metav1.ConditionUnknown, ReasonNotAttempted, message)
+	set(ConditionReady, metav1.ConditionFalse, ReasonClaimSchemaUnqualified, message)
 }
 
 func (r *NetBoxSourceReconciler) checkPhysicalSchema(ctx context.Context) error {

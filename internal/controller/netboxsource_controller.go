@@ -298,10 +298,7 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 	}
 	if source.Spec.Mode == netboxv1alpha1.SourceModeCreate {
 		if err := r.checkClaimSchema(ctx); err != nil {
-			message := "no Fleet writes until Fleet serves the DeviceClaim this release writes: " + err.Error()
-			set(ConditionApplied, metav1.ConditionUnknown, ReasonClaimSchemaUnqualified, message)
-			set(ConditionCableReferencesDelivered, metav1.ConditionUnknown, ReasonNotAttempted, message)
-			set(ConditionReady, metav1.ConditionFalse, ReasonClaimSchemaUnqualified, message)
+			holdForClaimSchema(set, err)
 			return ctrl.Result{RequeueAfter: pollInterval}, r.updateStatus(ctx, &source)
 		}
 	}

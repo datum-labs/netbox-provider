@@ -149,6 +149,20 @@ func fleetVersions(h *harness) map[string]string {
 // one rack and one device each, and returns pins for the same sites in the
 // reverse order, since the pinned order need not be the scope's.
 func ordinaryPinnedSitesFixture(sites ...int64) (*harness, ObservePins, string) {
+	h := pinnedSitesHarness(sites...)
+	_, err := h.reconcile()
+	Expect(err).NotTo(HaveOccurred())
+	Expect(h.list(fleet.KindRack)).To(HaveLen(len(sites)))
+	Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
+	Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
+	pins, mappingRV := pinSites(h)
+	return h, pins, mappingRV
+}
+
+// pinnedSitesHarness is a Create-mode source scoped to the given fixture
+// sites, each with one active device of type 500, and a mapping for them.
+// Nothing is reconciled.
+func pinnedSitesHarness(sites ...int64) *harness {
 	h := newHarness()
 	data, err := netboxtest.LoadFixture()
 	Expect(err).NotTo(HaveOccurred())
@@ -181,16 +195,20 @@ func ordinaryPinnedSitesFixture(sites ...int64) (*harness, ObservePins, string) 
 		mapping.Spec.Facilities = append(mapping.Spec.Facilities, api.FacilityMapping{SourceType: api.PremisesSourceSite, SourceID: site, FacilityRef: api.LocalObjectReference{Name: testFacility}})
 	}
 	Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
-	_, err = h.reconcile()
-	Expect(err).NotTo(HaveOccurred())
-	Expect(h.list(fleet.KindRack)).To(HaveLen(len(sites)))
-	Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
-	Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
+	return h
+}
+
+// pinSites qualifies the harness's synthetic profile and returns the pins
+// and mapping resourceVersion a shared write authority holds for its source.
+func pinSites(h *harness) (ObservePins, string) {
 	syntheticProfile(h)
-	pinned := slices.Clone(sites)
+	source := h.source()
+	var mapping api.NetBoxMapping
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &mapping)).To(Succeed())
+	pinned := slices.Clone(source.Spec.Scope.SiteIDs)
 	slices.Reverse(pinned)
 	pins := ObservePins{Source: client.ObjectKeyFromObject(source), UID: string(source.UID), System: testSystem, URL: h.server.RootURL(), Target: h.namespace, Revision: mapping.Spec.Revision, Schema: h.r.PhysicalSchemaSHA256, Sites: pinned}
-	return h, pins, mapping.ResourceVersion
+	return pins, mapping.ResourceVersion
 }
 
 var _ = Describe("qualified physical projection", func() {
