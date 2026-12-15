@@ -20,6 +20,7 @@ The schema is Fleet's target inventory schema from
 | [datum-cloud/fleet#134](https://github.com/datum-cloud/fleet/pull/134) | Merged | Adds `patch` to the importer role on every inventory kind, for server-side apply. |
 | [datum-cloud/fleet#110](https://github.com/datum-cloud/fleet/pull/110) | Merged | `identity.unidentified` and `identity.unidentifiedReason`: a Device with no recorded hardware identity. A Fleet deployment without it rejects such Devices, so they are quarantined and their cables blocked. |
 | [datum-cloud/fleet#373](https://github.com/datum-cloud/fleet/pull/373) | Merged into `feat/manual-inventory-records` | A Cable end's `breakoutLane`. A Fleet deployment without it prunes the field: a cable on a breakout lane then lands as a whole-port end, a NetBox cable joining two lanes of one port is rejected as one termination used twice, and those Cables are re-applied on every reconcile. |
+| [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682) | Open | A DeviceClaim names its DeviceType in `deviceTypeRef` and its serial in `expectedSerial`, replacing `expectedIdentity`. Fleet's admission refuses a claim whose DeviceType does not exist or, for `RackUnits` placement, records another height. A Fleet deployment without it requires `expectedIdentity`, so every claim write is rejected and quarantined, and its Device blocked. |
 
 A Fleet deployment older than #105 requires authorship metadata that this
 controller does not send, so its creates are rejected. That is a definite
@@ -29,8 +30,9 @@ written.
 ## What it writes
 
 Racks, PowerFeeds, Manufacturers and DeviceTypes (Fleet's hardware catalog,
-datum-cloud/fleet#107), DeviceClaims, Devices with their components, internal
-mappings and `deviceTypeRef`, and Cables, with only the physical facts in the
+datum-cloud/fleet#107), DeviceClaims with their `deviceTypeRef` and
+`expectedSerial`, Devices with their components, internal mappings and
+`deviceTypeRef`, and Cables, with only the physical facts in the
 [design](design.md#mapping-netbox-to-fleet). Components are physical ports
 and parts only: a breakout lane is not one, and a cable on it names its port
 and `breakoutLane` (see [Breakout lanes](design.md#breakout-lanes)). A Device carries the MACs NetBox
@@ -66,7 +68,7 @@ serial, is deferred the same way, so no marked Device holds a planned slot's
 claim against the machine that arrives; see
 [Devices that are not installed yet](design.md#devices-that-are-not-installed-yet).
 The Device is later created against the existing claim, whose
-`expectedIdentity` Fleet lets this controller update. envtest proves the vendored CRD admits the marker and rejects it with
+`expectedSerial` Fleet lets this controller update. envtest proves the vendored CRD admits the marker and rejects it with
 a serial, without a reason, set false, or with a BMC.
 
 For a serial-only import, Fleet may also hold a system UUID owned by another

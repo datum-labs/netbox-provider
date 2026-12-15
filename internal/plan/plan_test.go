@@ -236,12 +236,13 @@ func TestFixturePlan(t *testing.T) {
 		t.Errorf("annotations %v", annotations)
 	}
 	if field(t, claim, "lifecycle") != "Installation" || field(t, claim, "placement", "scope") != "RackMembership" ||
-		field(t, claim, "placement", "rackRef", "name") != rack.Name || field(t, claim, "expectedIdentity", "serial") != "SYNTH-CHASSIS-0001" {
+		field(t, claim, "placement", "rackRef", "name") != rack.Name || field(t, claim, "expectedSerial") != "SYNTH-CHASSIS-0001" ||
+		field(t, claim, "deviceTypeRef", "name") != field(t, device, "deviceTypeRef", "name") || field(t, claim, "expectedIdentity") != nil {
 		t.Errorf("claim spec %v", spec(claim))
 	}
 
 	// A provider host ID is never a serial; the plan is kept, no Device.
-	if field(t, candidate(t, p, fleet.KindDeviceClaim, "dcim/devices/1001"), "expectedIdentity", "serial") != nil {
+	if field(t, candidate(t, p, fleet.KindDeviceClaim, "dcim/devices/1001"), "expectedSerial") != nil {
 		t.Error("provider host ID copied into the claim's expected serial")
 	}
 	unknownClaim := candidate(t, p, fleet.KindDeviceClaim, "dcim/devices/1002")
@@ -327,7 +328,7 @@ func TestDeviceWithoutSerialIsRecordedAsUnidentified(t *testing.T) {
 	if device.Action != plan.ActionCreate || !equalJSON(field(t, device, "identity"), want) {
 		t.Fatalf("%s %v", device.Action, field(t, device, "identity"))
 	}
-	if field(t, claim, "expectedIdentity", "serial") != nil || field(t, device, "claimRef", "name") != claim.Name {
+	if field(t, claim, "expectedSerial") != nil || field(t, device, "claimRef", "name") != claim.Name {
 		t.Fatal("an unidentified Device binds only to a claim that expects no serial")
 	}
 
@@ -366,7 +367,7 @@ func TestDeviceNotInstalledWithoutIdentityIsClaimOnly(t *testing.T) {
 			t.Fatalf("%d %s: %+v", tc.id, tc.state, got["record "+source(tc.id)])
 		}
 		claim := candidate(t, p, fleet.KindDeviceClaim, source(tc.id))
-		if claim.Action != plan.ActionCreate || field(t, claim, "expectedIdentity", "serial") != nil || field(t, claim, "expectedIdentity", "model") == nil || field(t, claim, "placement", "scope") == nil {
+		if claim.Action != plan.ActionCreate || field(t, claim, "expectedSerial") != nil || field(t, claim, "deviceTypeRef", "name") == nil || field(t, claim, "placement", "scope") == nil {
 			t.Fatalf("%d %s: claim %s %v", tc.id, tc.state, claim.Action, spec(claim))
 		}
 		for _, r := range p.Records {
@@ -412,7 +413,7 @@ func TestClaimOnlyDeviceGainsItsDeviceOnArrival(t *testing.T) {
 	arrived := plan.Build(withExisting(input(t), claim))
 	updated := candidate(t, arrived, fleet.KindDeviceClaim, "dcim/devices/1000")
 	created := candidate(t, arrived, fleet.KindDevice, "dcim/devices/1000")
-	if updated.Action != plan.ActionUpdate || field(t, updated, "expectedIdentity", "serial") != "SYNTH-CHASSIS-0001" ||
+	if updated.Action != plan.ActionUpdate || field(t, updated, "expectedSerial") != "SYNTH-CHASSIS-0001" ||
 		created.Action != plan.ActionCreate || field(t, created, "identity", "serial") != "SYNTH-CHASSIS-0001" || field(t, created, "claimRef", "name") != claim.GetName() {
 		t.Fatalf("claim %s %v device %s %v", updated.Action, spec(updated), created.Action, spec(created))
 	}

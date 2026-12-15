@@ -187,6 +187,29 @@ keeps identity immutable, so the placeholder has to be removed in Fleet by
 whoever owns that inventory before the identified Device can be created;
 the next reconcile then creates it.
 
+## A claim has no DeviceType
+
+**Signs.** A device's DeviceClaim is `Unresolved/DeviceTypeUnavailable`, and
+its Device is `Unresolved/DependencyBlocked`.
+
+**What happened.** Fleet requires every DeviceClaim to name its DeviceType,
+and the controller has not written one for the device's NetBox type. The
+claim's message names the DeviceType or Manufacturer that is not written and
+its reason, such as `ModelKeyCollision`, `CatalogDuplicate` or
+`CanonicalNameInvalid`. Nothing is written for the device; a claim or Device
+already in Fleet is left as it is.
+
+**To resolve it**, fix the cause the message names in NetBox, or settle the
+duplicate in Fleet as the [design](../architecture/design.md#hardware-catalog)
+describes. The next reconcile writes the DeviceType, then the claim and the
+Device, both naming it.
+
+**After Fleet requires the reference.** Claims written before Fleet required
+`deviceTypeRef` have none. Each is an `Update` on the next reconcile, which
+adds the reference in place; nothing needs to be done. A claim Fleet's
+admission refuses is `Quarantined/Rejected` with Fleet's message, for example
+when its DeviceType records a height other than the claim's rack units.
+
 ## Observe the shared pinned-site source
 
 One source can be pinned to between 1 and 64 NetBox sites. The pinned sites

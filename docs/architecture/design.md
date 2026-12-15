@@ -183,14 +183,14 @@ a terminal error.
 | --- | --- | --- |
 | site, location | existing `Facility` | Only through `facilities[]`. The controller never creates Facilities: premises identity is operator-owned and a site name is not proof of premises. A missing or deleting Facility leaves dependents `Unresolved`. |
 | rack | `Rack` | `facilityRef` from the rack's mapped location, else its mapped site. `heightUnits` only when integral and 1 to 100. |
-| device | `DeviceClaim` + `Device` | Only devices listed as `Physical`. The claim is `lifecycle: Installation` with `Facility`, `RackMembership` or `RackUnits` placement; only `RackUnits` writes position, height and face. The device binds to the claim, carries `topologyAuthority: Cable`, the model shape, the asset tag as `assetTag`, and its components. A device that is not installed yet and has no reviewed chassis serial gets only its claim; see [Devices that are not installed yet](#devices-that-are-not-installed-yet). |
+| device | `DeviceClaim` + `Device` | Only devices listed as `Physical`. The claim is `lifecycle: Installation` with `Facility`, `RackMembership` or `RackUnits` placement; only `RackUnits` writes position, height and face. It names the device's DeviceType in `deviceTypeRef`; see [`deviceTypeRef`](#devicetyperef). The device binds to the claim, carries `topologyAuthority: Cable`, the model shape, the asset tag as `assetTag`, and its components. A device that is not installed yet and has no reviewed chassis serial gets only its claim; see [Devices that are not installed yet](#devices-that-are-not-installed-yet). |
 | component | `Device.spec.components[]`, `internalMappings[]` | Interfaces, power ports and outlets, console and console server ports, front and rear ports, modules, inventory items and device bays, with the ID of the component template it was made from, or `<collection>-<NetBox ID>` when there is none (see [Component IDs](#component-ids)), and the NetBox port type as `connector`. Virtual, LAG and bridge interfaces are networking, not components, and so is a breakout lane (see [Breakout lanes](#breakout-lanes)). A rear port needs a position count. Each front port position maps to its rear port position (NetBox 4.5 and later list one mapping per position; older NetBox records one), and outlets map to the inlet that feeds them. If any component or path cannot be recorded exactly, or there are more than 256, the Device is `Unresolved/ComponentsInvalid`: a Device's components are written in one apply, so a partial list is never recorded. |
 | interface MAC | `Device.spec.interfaces[].macAddress` | The MAC NetBox expects on each physical interface (not virtual, LAG, bridge or a breakout lane), as `{name, macAddress}` with the interface's component name. Read from the interface's `primary_mac_address` (NetBox 4.2 and later), else its legacy `mac_address`; no other request is made. Written in Fleet's form, a lowercase colon-separated EUI-48. A MAC is expected evidence for discovery to compare, never identity, so one that cannot be written exactly is left empty, the Device is still written, and its plan message names the interfaces: a value that is not an EUI-48 unicast address (including all zeros and multicast), an interface name over Fleet's 63 characters or shared with another interface, and a MAC NetBox records on more than one interface anywhere in the snapshot, which is left empty on every one. Fleet rejects a MAC recorded twice on a Device, and discovery could not tell which port a shared MAC names. A device with more than Fleet's 32 interfaces with a MAC writes none. No MAC is invented, derived or written when NetBox records none. A MAC another writer recorded in `unmappedMACAddresses`, or on another interface name, makes Fleet reject the apply, which is quarantined with Fleet's message. |
 | power feed | `PowerFeed` | `facilityRef` from its power panel's mapped location or site; `rackRef` when NetBox names a rack; supply type, voltage, current and phase; one `output` power outlet termination. A planned feed is excluded. The panel is not written: it has no Fleet kind, and an external reference would be a source field. |
 | cable | `Cable` | One lane between two planned endpoints: a component of a created Device or a feed output. An end on a breakout lane names the lane's port with `breakoutLane` set; see [Breakout lanes](#breakout-lanes). An endpoint on a device without a created Device, outside the scope, logical, or a circuit leaves the cable `Unresolved`. Power cables must join an outlet and an inlet and console cables two console components; their medium follows. Data cables take the reviewed medium of their NetBox type. Planned cables are excluded; cables with several terminations per side and multi-position endpoints are not imported, because cable lanes are never inferred. |
 | BMC interface address, else out-of-band IP | `Device.spec.bmc.endpoint` | **Interim.** Fleet's design assigns out-of-band BMC addresses to Networking/IPAM; datum-cloud/fleet#132 tracks replacing this copied endpoint with a reference to an IPAM-issued address, and datum-cloud/fleet#130 tracks discovering hardware details from the BMC. Only for roles listed in `bmc.roleSlugs` and Devices with a chassis serial, never on an unidentified Device. The address is the one IPv4 address NetBox assigns to an interface the mapping names in `bmc.interfaceNames`. A LAG, bridge or virtual interface is not a port and is never matched, and an address NetBox marks `deprecated` or `reserved` is not counted. An address's NetBox role, such as anycast or VIP, is not read. NetBox's out-of-band IP is used when the device has no such interface or the interface has no IPv4 address in use, because sites record a BMC address in either place and the interface is the more specific fact: it names the port. Two or more IPv4 addresses on the named interfaces, or one that cannot be used, write no BMC and do not fall back, so a NetBox error is reported instead of hidden behind the other field. An out-of-band IP NetBox marks `deprecated` or `reserved` is not used either: those statuses say the address is retired or held for later, while NetBox's other statuses, `active`, `dhcp` and `slaac`, are addresses in use. When the only candidate address is retired, the plan message says so and a BMC endpoint this controller already applied is left unchanged, so Fleet neither moves to a retired address nor loses the one it uses before an operator records the replacement. Either address comes from the `ipam/ip-addresses` record, read for its VRF: an address in a VRF the mapping does not list in `bmc.vrfIDs` is never treated as global. Written as `https://<IPv4>:443`, the literal form Fleet's Redfish executor accepts, with NetBox's prefix length dropped. IPv6, `0.0.0.0/8`, `240.0.0.0/4` (including `255.255.255.255`), loopback, link-local and multicast addresses write no BMC, and the Device is still created with the reason in its plan message. A Device whose endpoint matches another Device's, planned or existing from any writer, is `Quarantined/BMCEndpointCollision`, naming both. Endpoints are compared by host and port, with the scheme's default port filled in, IP literals canonicalized (including IPv4-mapped IPv6) and the path ignored. A hostname endpoint on another writer's Device is compared only with the same hostname, never resolved: the planner is a pure function, DNS answers vary between resolvers and over time, and a lookup would make the plan neither reproducible nor authoritative. Quarantining every Device whenever any other writer recorded a hostname would block the namespace's BMC imports on records unrelated to them. This controller itself writes only IP literals. A switch's or PDU's management address is not a BMC, so roles are listed explicitly. |
 | device type | `identity.model`, `manufacturer`, `modelShape` | A device without a model is `Unresolved`; Fleet requires one. |
-| serial | depends on `serialMeaning` | `Chassis` with a value: `identity.serial` and `expectedIdentity.serial`. `Unknown`, or `Chassis` with an empty serial: no serial is written, and the Device carries Fleet's `identity.unidentified: true` with a fixed reason. `ProviderHostID`: the DeviceClaim is created and the Device is `Unresolved/IdentityUnavailable`. No serial written and NetBox status `planned` or `staged`: the DeviceClaim is created and the Device is `Excluded/AwaitingIdentity` instead of unidentified. Identity is never invented. |
+| serial | depends on `serialMeaning` | `Chassis` with a value: `identity.serial` and the claim's `expectedSerial`. `Unknown`, or `Chassis` with an empty serial: no serial is written, and the Device carries Fleet's `identity.unidentified: true` with a fixed reason. `ProviderHostID`: the DeviceClaim is created and the Device is `Unresolved/IdentityUnavailable`. No serial written and NetBox status `planned` or `staged`: the DeviceClaim is created and the Device is `Excluded/AwaitingIdentity` instead of unidentified. Identity is never invented. |
 | record identity | labels `netbox.miloapis.com/{source,type,id}` | Correlation is this controller's metadata, not a Fleet field. See [how it uses Fleet](fleet-contract.md#correlation-is-this-controllers-metadata). |
 
 Fleet records carry no authorship or source fields: who wrote a record comes
@@ -290,9 +290,9 @@ still created in the catalog.
 What happens next:
 
 - **A reviewed serial is recorded** (with any status). The claim is updated
-  with `expectedIdentity.serial`, and the Device is created with that serial
-  against the same claim. Fleet keeps a claim's placement immutable, not its
-  expected identity, so this is an ordinary update.
+  with `expectedSerial`, and the Device is created with that serial against
+  the same claim. Fleet keeps a claim's placement immutable, not its expected
+  serial, so this is an ordinary update.
 - **The device becomes installed with no serial.** The claim is unchanged and
   an unidentified Device is created, as for any installed device.
 - **The device moves before it is installed.** A changed placement on an
@@ -564,7 +564,7 @@ option.
 | manufacturer | `Manufacturer` | `canonicalName` and `displayName` are NetBox's name. A name Fleet would reject (not printable ASCII, longer than 253 characters, starting with something other than a letter or digit, or ending in a space) is `Unresolved/CanonicalNameInvalid`; it is never altered to fit. `aliases` are not written: NetBox has no reviewed source for them. Two NetBox manufacturers with the same name ignoring case are both `Quarantined/CanonicalNameCollision`. |
 | device type | `DeviceType` | `manufacturerRef` names the controller's Manufacturer. `model` is the model key below. `displayName` is NetBox's model. `modelShape` comes from `u_height` and `is_full_depth`, each left out when NetBox records none. Two types of one manufacturer with the same key are both `Quarantined/ModelKeyCollision`, naming them. A type whose manufacturer or model changes in NetBox is `Quarantined/ImmutableChanged`: Fleet keeps both immutable. |
 | component templates | `DeviceType.spec.componentTemplates[]` | Interface, power port and outlet, console and console server port, front and rear port, module bay, device bay and inventory item templates, with the same type and connector vocabulary as installed components and IDs `<collection>-<NetBox ID>`, such as `interface-templates-12`. Virtual, LAG and bridge interface templates are not components. A rear port template needs a position count. If any template cannot be recorded exactly, or there are more than 256, the type is `Unresolved/TemplatesInvalid`. |
-| device's type | `Device.spec.deviceTypeRef` | Set on every created Device, identified or unidentified, whose type is written in the same plan. See below. |
+| device's type | `Device.spec.deviceTypeRef`, `DeviceClaim.spec.deviceTypeRef` | Set on every created Device, identified or unidentified, and on every claim, including a claim-only device's. A device whose type is not written gets neither. See below. |
 
 **Model key.** The key is the type's NetBox slug, or its model when it has no
 slug, lowercased, with every run of characters other than ASCII letters and
@@ -573,19 +573,42 @@ digits replaced by one hyphen, and hyphens trimmed. `example_1u` and
 they never produce characters Fleet rejects. A type whose key is empty or
 longer than 253 characters is `Unresolved/ModelKeyInvalid`.
 
-**`deviceTypeRef`.** Fleet lets a Device gain a reference but never lose or
-change one.
-- A Device whose type is not written (unresolved, quarantined, or its
-  manufacturer is) is still created, without a reference. That is safe:
-  the reference can be added by a later `Update` once the type is written,
-  and it never blocks the Device's own record.
+**`deviceTypeRef`.** Fleet requires every DeviceClaim to name a DeviceType in
+its namespace, and its admission refuses a claim create, or a change of the
+reference, when that DeviceType does not exist, is being deleted, or, for
+`RackUnits` placement, records a height other than the claim's. Fleet matches
+an arriving Device to its slot by comparing the two references, so a claim
+names the type its Device names. Fleet lets a Device gain a reference but never
+lose or change one; a claim's reference can change.
+- A claim names its existing Device's reference, or else the DeviceType this
+  plan writes for the device's NetBox type. It depends on that DeviceType, so
+  the type is applied first.
+- A device whose type is not written (unresolved, quarantined, or its
+  manufacturer is) gets no claim and no Device: the claim is
+  `Unresolved/DeviceTypeUnavailable`, naming why the type is not written, and
+  the Device is `Unresolved/DependencyBlocked`. Both are written once the type
+  is. A claim or Device already in Fleet is left as it is.
 - A Device that already has a reference keeps it in every apply, even when its
-  type stops being written, since removing it would be rejected.
+  type stops being written, since removing it would be rejected. Its claim
+  keeps naming the same type.
 - A Device whose NetBox type changes keeps its reference and is
-  `Quarantined/ImmutableChanged`: the controller never rebinds it. A type
-  change that also changes the Device's manufacturer or model is quarantined
-  for the identity change first.
-- Records are applied Manufacturers first, then DeviceTypes, then Devices.
+  `Quarantined/ImmutableChanged`: the controller never rebinds it. Its claim
+  keeps naming the Device's type. A type change that also changes the
+  Device's manufacturer or model is quarantined for the identity change first.
+  A claim-only device follows NetBox: its claim is updated to name the new
+  type once that type is written.
+- A claim written before Fleet required a reference has none, and Fleet no
+  longer stores its old `expectedIdentity`. The reference is a field this
+  controller owns and the live claim lacks, so the claim is an `Update` and the
+  reference is applied in place on the next reconcile, through Fleet's
+  admission check. Nothing else blocks the repair: placement and lifecycle are
+  unchanged, and the claim is still this controller's apply.
+- The controller never writes a DeviceType's `class` or a Device's
+  `function`; staff set them in Fleet. Applies hold only the fields above, so
+  a `class` another writer set is kept, owned by that writer, and is not
+  drift.
+- Records are applied Manufacturers first, then DeviceTypes, then
+  DeviceClaims, then Devices.
 
 **Other writers.** Fleet cannot enforce uniqueness across objects, so the
 controller checks, on every reconcile, whether or not its own record already
@@ -779,7 +802,8 @@ fixed budget.
 | Another writer's fields are kept, never taken | An apply conflict is `Quarantined/ApplyConflict`, naming the manager and field paths; other managers' fields survive applies | `keeps another manager's field`, `quarantines a conflict with another manager` |
 | Other managers' fields and items on map-lists are not drift | Map-list items compare by key; an unplanned item is drift only when this controller's managed fields own it | `TestOtherWritersFieldsOnMapListItemsAreUnchanged`, `TestOwnedFieldOnAMapListItemStillUpdatesBesideOtherWritersFields`, `TestUnwantedItemThisControllerOwnsUpdatesButAnotherWritersItemDoesNot`, `TestExtraItemsCountAsDriftWhenOwnershipIsUnknown`, `TestAtomicListsStayStrict`, `keeps the old components while a Cable that names them is not written`, `TestMapListsMatchTheVendoredCRD`, `are not drift: a reconcile after another manager adds layout fields writes nothing and keeps them`, `still removes an item NetBox dropped, and keeps an item only another manager owns` |
 | Immutable fields stay immutable | A Device's identity or claim, or a claim's placement or lifecycle, that changes in NetBox is `Quarantined/ImmutableChanged` before any call | `quarantines a change to an immutable field`, `TestImmutableChangesAreQuarantined` |
-| Catalog records are never duplicated or rebound | A Manufacturer or DeviceType that another writer's record already describes is `Quarantined/CatalogDuplicate`; colliding model keys and canonical names are quarantined; a Device keeps its `deviceTypeRef` and is quarantined if NetBox moves it to another type | `TestOperatorWrittenCatalogRecordsAreNeverAdopted`, `TestDuplicatesAppearingAfterOursQuarantineOurs`, `TestManufacturersDifferingOnlyInCaseAreQuarantined`, `TestModelKeyCollisionsAreQuarantined`, `TestImmutableCatalogChangesAreQuarantined`, `TestDeviceTypeRefsAreAddedLaterAndNeverRemoved`, `adds deviceTypeRef to Devices it applied` |
+| Catalog records are never duplicated or rebound | A Manufacturer or DeviceType that another writer's record already describes is `Quarantined/CatalogDuplicate`; colliding model keys and canonical names are quarantined; a Device keeps its `deviceTypeRef` and is quarantined if NetBox moves it to another type | `TestOperatorWrittenCatalogRecordsAreNeverAdopted`, `TestDuplicatesAppearingAfterOursQuarantineOurs`, `TestManufacturersDifferingOnlyInCaseAreQuarantined`, `TestModelKeyCollisionsAreQuarantined`, `TestImmutableCatalogChangesAreQuarantined`, `TestDeviceTypeRefsAreAddedLaterAndNeverRemoved`, `writes a device's claim and Device only once their type is written` |
+| A claim names its Device's DeviceType, written first | Every claim carries `deviceTypeRef` and depends on the DeviceType; a device whose type is not written is `Unresolved/DeviceTypeUnavailable`; a claim stored without a reference is updated in place; a `class` another writer set is kept | `TestCatalogRecordsAndDeviceTypeRefs`, `TestClaimWithoutADeviceFollowsItsNetBoxType`, `names the DeviceType its Device names, and is applied after that DeviceType`, `repairs, in place, claims and Devices written before Fleet required a claim to name its DeviceType`, `keeps a class another writer set on a DeviceType it writes` |
 | A create that lands on another writer's record is undone | The controller releases its fields at once; a failed release is recorded in `status.pendingReleases`, retried on every Create-mode reconcile, and its record stays `Quarantined/NameConflict` with `Ready=Unknown` until the release succeeds | `releases every field it applied to a record another writer created, and adopts nothing`, `retries a failed release on later reconciles and holds the record until it succeeds` |
 | Status is never written and never drift | Applies never carry `status` and go only to the main resource; drift compares only spec and labels | `is kept byte for byte, and is not drift, on a no-op reconcile`, `is kept byte for byte when the Device's spec is updated`, `is kept byte for byte when a create lands on a Device another writer made`, `TestStatusAnotherWriterOwnsIsNeverDrift` |
 | Expected MACs are never ambiguous or invented | Only NetBox's MAC on a physical interface, normalized; an invalid, oversized or repeated MAC is left empty and noted | `TestExpectedMACs`, `TestMoreMACsThanFleetAllowsWritesNone`, `TestExpectedMACsFollowNetBox`, `TestInterfaceMACPrefersThePrimaryMACAddress`, `are written in Fleet's form, and a MAC NetBox records twice is removed from both interfaces` |

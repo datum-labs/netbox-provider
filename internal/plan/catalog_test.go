@@ -3,6 +3,7 @@
 package plan_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,6 +74,32 @@ func TestCatalogRecordsAndDeviceTypeRefs(t *testing.T) {
 	if field(t, candidate(t, p, fleet.KindDevice, "dcim/devices/1002"), "identity", "unidentified") != true {
 		t.Fatal("an unidentified Device carries a deviceTypeRef too")
 	}
+	// Every claim names its Device's type and waits for it: Fleet refuses a
+	// claim whose DeviceType does not exist. A claim-only device, whose
+	// Device is deferred, names it too.
+	for _, source := range []string{"dcim/devices/1000", "dcim/devices/1001", "dcim/devices/1002"} {
+		c := candidate(t, p, fleet.KindDeviceClaim, source)
+		if c.Action != plan.ActionCreate || field(t, c, "deviceTypeRef", "name") != server.Name || !slices.Contains(c.DependsOn, server.Key()) {
+			t.Errorf("%s claim %+v ref %v", source, c, field(t, c, "deviceTypeRef"))
+		}
+		if c.Object.GetAnnotations()[plan.AnnotationAppliedDigest] != plan.AppliedDigest(c.Object) {
+			t.Errorf("%s claim digest does not cover its deviceTypeRef", source)
+		}
+	}
+}
+
+// unnamedType asserts that a device whose type has no usable DeviceType gets
+// neither a claim nor a Device.
+func unnamedType(t *testing.T, p *plan.Plan, source, cause string) {
+	t.Helper()
+	c := candidate(t, p, fleet.KindDeviceClaim, source)
+	if c.Action != plan.ActionUnresolved || c.Reason != plan.ReasonDeviceTypeUnavailable || !strings.Contains(c.Message, cause) || field(t, c, "deviceTypeRef") != nil {
+		t.Fatalf("claim %+v", c)
+	}
+	d := candidate(t, p, fleet.KindDevice, source)
+	if d.Action != plan.ActionUnresolved || d.Reason != plan.ReasonDependencyBlocked || !strings.Contains(d.Message, plan.ReasonDeviceTypeUnavailable) {
+		t.Fatalf("device %+v", d)
+	}
 }
 
 func TestModelKeyCollisionsAreQuarantined(t *testing.T) {
@@ -87,11 +114,9 @@ func TestModelKeyCollisionsAreQuarantined(t *testing.T) {
 			t.Fatalf("%s %+v", source, c)
 		}
 	}
-	// Devices of a quarantined type are still created, without a reference.
-	d := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
-	if d.Action != plan.ActionCreate || field(t, d, "deviceTypeRef") != nil {
-		t.Fatalf("device %+v ref %v", d, field(t, d, "deviceTypeRef"))
-	}
+	// A claim must name a DeviceType, so a device of a quarantined type is
+	// not written.
+	unnamedType(t, p, "dcim/devices/1000", "DeviceType/"+candidate(t, p, fleet.KindDeviceType, "dcim/device-types/500").Name+" is not written: "+plan.ReasonModelKeyCollision)
 }
 
 func TestInvalidManufacturerNamesAreUnresolved(t *testing.T) {
@@ -102,9 +127,7 @@ func TestInvalidManufacturerNamesAreUnresolved(t *testing.T) {
 		if got["record dcim/manufacturers/50"].reason != plan.ReasonCanonicalNameInvalid || got["record dcim/device-types/500"].reason != plan.ReasonDependencyBlocked {
 			t.Errorf("%q: %+v %+v", name, got["record dcim/manufacturers/50"], got["record dcim/device-types/500"])
 		}
-		if got["Device dcim/devices/1000"].action != plan.ActionCreate {
-			t.Errorf("%q: the device waits for the catalog: %+v", name, got["Device dcim/devices/1000"])
-		}
+		unnamedType(t, plan.Build(in), "dcim/devices/1000", "dcim/device-types/500 is not planned")
 	}
 }
 
@@ -136,6 +159,33 @@ func TestImmutableCatalogChangesAreQuarantined(t *testing.T) {
 		field(t, d, "deviceTypeRef", "name") != original {
 		t.Fatalf("%+v ref %v", d, field(t, d, "deviceTypeRef"))
 	}
+	// Its claim keeps naming the type the Device names, so Fleet still
+	// matches the Device to its slot.
+	if c := candidate(t, p, fleet.KindDeviceClaim, "dcim/devices/1000"); c.Action != plan.ActionUnchanged || field(t, c, "deviceTypeRef", "name") != original {
+		t.Fatalf("claim %+v ref %v", c, field(t, c, "deviceTypeRef"))
+	}
+}
+
+func TestClaimWithoutADeviceFollowsItsNetBoxType(t *testing.T) {
+	// A planned slot has a claim and no Device yet. NetBox moves it to
+	// another type: Fleet lets a claim's deviceTypeRef change, so the claim
+	// is updated to name the new type, after that type is written.
+	planned := input(t)
+	device(planned, 1000).Serial, device(planned, 1000).Status = "", &netbox.Choice{Value: "planned"}
+	var objs []unstructured.Unstructured
+	for _, c := range plan.Build(planned).Candidates {
+		if c.Kind != fleet.KindDevice || c.Source != "dcim/devices/1000" {
+			objs = append(objs, *applied(c.Object.DeepCopy()))
+		}
+	}
+	planned.Snapshot.DeviceTypes = append(planned.Snapshot.DeviceTypes, netbox.DeviceType{ID: 506, Model: "Example 1U Server v2", Slug: "example-1u-v2", Manufacturer: &netbox.NamedRef{ID: 50, Name: "Example Vendor"}})
+	device(planned, 1000).DeviceType = &netbox.Ref{ID: 506}
+	p := plan.Build(withExisting(planned, objs...))
+	moved := candidate(t, p, fleet.KindDeviceType, "dcim/device-types/506")
+	c := candidate(t, p, fleet.KindDeviceClaim, "dcim/devices/1000")
+	if moved.Action != plan.ActionCreate || c.Action != plan.ActionUpdate || field(t, c, "deviceTypeRef", "name") != moved.Name || !slices.Contains(c.DependsOn, moved.Key()) {
+		t.Fatalf("claim %+v ref %v", c, field(t, c, "deviceTypeRef"))
+	}
 }
 
 func TestOperatorWrittenCatalogRecordsAreNeverAdopted(t *testing.T) {
@@ -149,10 +199,7 @@ func TestOperatorWrittenCatalogRecordsAreNeverAdopted(t *testing.T) {
 	if got := outcomes(p)["DeviceType dcim/device-types/500"]; got.reason != plan.ReasonDependencyBlocked {
 		t.Fatalf("device type %+v", got)
 	}
-	d := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
-	if d.Action != plan.ActionCreate || field(t, d, "deviceTypeRef") != nil {
-		t.Fatalf("device %+v", d)
-	}
+	unnamedType(t, p, "dcim/devices/1000", m.Key()+" is not written: "+plan.ReasonCatalogDuplicate)
 
 	// An operator's DeviceType for the same manufacturer and model.
 	objs := previous(t)
@@ -260,16 +307,27 @@ func TestDuplicatesAppearingAfterOursQuarantineOurs(t *testing.T) {
 }
 
 func TestDeviceTypeRefsAreAddedLaterAndNeverRemoved(t *testing.T) {
-	// Devices applied while their type was not yet in the catalog.
+	// Devices and claims applied without a reference: Devices written while
+	// their type was not yet in the catalog, and claims written before Fleet
+	// required one. A stored claim also loses the expectedIdentity Fleet no
+	// longer declares, but this controller still owns it.
 	before := input(t)
 	before.Snapshot.Manufacturers = nil
 	var objs []unstructured.Unstructured
 	for _, c := range plan.Build(before).Candidates {
 		objs = append(objs, *applied(c.Object.DeepCopy()))
 	}
-	d := candidate(t, plan.Build(withExisting(input(t), objs...)), fleet.KindDevice, "dcim/devices/1000")
+	p := plan.Build(withExisting(input(t), objs...))
+	d := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
 	if d.Action != plan.ActionUpdate || field(t, d, "deviceTypeRef") == nil {
 		t.Fatalf("adding a reference: %+v", d)
+	}
+	server := candidate(t, p, fleet.KindDeviceType, "dcim/device-types/500")
+	for _, source := range []string{"dcim/devices/1000", "dcim/devices/1001"} {
+		c := candidate(t, p, fleet.KindDeviceClaim, source)
+		if c.Action != plan.ActionUpdate || c.ExistingUID == "" || field(t, c, "deviceTypeRef", "name") != server.Name || !slices.Contains(c.DependsOn, server.Key()) {
+			t.Fatalf("repairing %s claim: %+v ref %v", source, c, field(t, c, "deviceTypeRef"))
+		}
 	}
 
 	// A Device with a reference keeps it when its type stops being written.
@@ -278,5 +336,9 @@ func TestDeviceTypeRefsAreAddedLaterAndNeverRemoved(t *testing.T) {
 	d = candidate(t, plan.Build(withExisting(after, previous(t)...)), fleet.KindDevice, "dcim/devices/1000")
 	if d.Action != plan.ActionUnchanged || field(t, d, "deviceTypeRef") == nil {
 		t.Fatalf("keeping a reference: %+v ref %v", d, field(t, d, "deviceTypeRef"))
+	}
+	// Its claim keeps naming the Device's type too.
+	if c := candidate(t, plan.Build(withExisting(after, previous(t)...)), fleet.KindDeviceClaim, "dcim/devices/1000"); c.Action != plan.ActionUnchanged || field(t, c, "deviceTypeRef", "name") != field(t, d, "deviceTypeRef", "name") {
+		t.Fatalf("claim of a kept reference: %+v ref %v", c, field(t, c, "deviceTypeRef"))
 	}
 }

@@ -49,6 +49,7 @@ const (
 	ReasonExcludedByMapping     = "ExcludedByMapping"
 	ReasonExcludedByRole        = "ExcludedByRole"
 	ReasonDeviceTypeAbsent      = "DeviceTypeAbsent"
+	ReasonDeviceTypeUnavailable = "DeviceTypeUnavailable"
 	ReasonModelAbsent           = "ModelAbsent"
 	ReasonRackAbsent            = "RackAbsent"
 	ReasonFieldTooLong          = "FieldTooLong"
@@ -179,9 +180,11 @@ type builder struct {
 	manufacturerByID map[int64]*Candidate
 	deviceTypeByID   map[int64]*Candidate
 	canonical        map[string]string
-	// deviceTypeOf is each Device candidate's NetBox device type; rebound
-	// marks Devices whose NetBox type no longer matches their deviceTypeRef.
+	// deviceTypeOf is each Device and DeviceClaim candidate's NetBox device
+	// type; claimDevice names the Device each claim is for; rebound marks
+	// Devices whose NetBox type no longer matches their deviceTypeRef.
 	deviceTypeOf map[*Candidate]int64
+	claimDevice  map[*Candidate]string
 	rebound      map[*Candidate]bool
 	bmcVRFs      map[int64]bool
 	// bmcInterfaceIPs holds, per device, the address records on the
@@ -212,6 +215,7 @@ func Build(in Input) *Plan {
 		deviceTypeByID:   map[int64]*Candidate{},
 		canonical:        map[string]string{},
 		deviceTypeOf:     map[*Candidate]int64{},
+		claimDevice:      map[*Candidate]string{},
 		rebound:          map[*Candidate]bool{},
 		premises:         map[netboxv1alpha1.PremisesSourceType]map[int64]string{},
 		sourceAt:         in.Snapshot.ObservedAt.UTC().Format(time.RFC3339),
@@ -505,7 +509,6 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 
 	ref := b.ref(TypeDevice, device.ID)
 	claimName := Name(ref, fleet.KindDeviceClaim)
-	expected := fleet.ExpectedIdentity{Manufacturer: manufacturer, Model: dt.Model}
 	identity := fleet.DeviceIdentity{Manufacturer: manufacturer, Model: dt.Model}
 	spec := fleet.DeviceSpec{
 		DisplayName:       displayName(device.Name, ""),
@@ -515,7 +518,6 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	}
 	if m.SerialMeaning == netboxv1alpha1.SerialMeaningChassis {
 		identity.Serial = device.Serial
-		expected.Serial = device.Serial
 	}
 	spec.Identity = identity
 	shape := fleet.ModelShape{}
@@ -530,13 +532,17 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	if shape != (fleet.ModelShape{}) {
 		spec.ModelShape = &shape
 	}
+	// The claim's deviceTypeRef is set by attachDeviceTypes once the catalog
+	// is reconciled; a claim whose type cannot be named is not written.
 	claim := fleet.DeviceClaimSpec{
-		DisplayName:      displayName(device.Name, ""),
-		Lifecycle:        "Installation",
-		ExpectedIdentity: expected,
-		Placement:        placement,
+		DisplayName:    displayName(device.Name, ""),
+		Lifecycle:      "Installation",
+		ExpectedSerial: identity.Serial,
+		Placement:      placement,
 	}
 	claimCandidate := b.add(fleet.KindDeviceClaim, source, display, claim, ref, deps...)
+	b.deviceTypeOf[claimCandidate] = device.DeviceType.ID
+	b.claimDevice[claimCandidate] = Name(ref, fleet.KindDevice)
 	// A Device needs a serial, a system UUID, or Fleet's explicit marker
 	// that no hardware identity is recorded. Identity is never invented: a
 	// device without a reviewed chassis serial is recorded as unidentified,

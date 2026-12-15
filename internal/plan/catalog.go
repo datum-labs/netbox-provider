@@ -338,11 +338,21 @@ func (b *builder) catalogDuplicates() {
 	}
 }
 
-// attachDeviceTypes sets each planned Device's deviceTypeRef. A Device whose
-// type is not written in this plan keeps the reference it already has, since
-// Fleet never lets one be removed, or is created without one. A Device whose
-// NetBox type changed keeps its reference and is quarantined after
-// reconciliation: Fleet never rebinds it.
+// attachDeviceTypes sets each planned Device's and DeviceClaim's
+// deviceTypeRef. A Device whose type is not written in this plan keeps the
+// reference it already has, since Fleet never lets one be removed; without
+// one, its claim is unresolved and blocks it. A Device whose NetBox type
+// changed keeps its reference and is quarantined after reconciliation: Fleet
+// never rebinds it.
+//
+// A DeviceClaim names the type its Device names, so Fleet matches the
+// arriving Device to its slot: the existing Device's reference, or else the
+// DeviceType planned for the NetBox device type. A claim that names a planned
+// DeviceType depends on it, so the type is applied first; Fleet refuses a
+// claim whose DeviceType does not exist. A claim whose type cannot be named
+// is unresolved and not written, and its Device is blocked with it. An
+// existing claim without a reference, written before Fleet required one,
+// gains it in place on its next Update.
 func (b *builder) attachDeviceTypes() {
 	usable := func(c *Candidate) bool {
 		return c != nil && (c.Action == ActionCreate || c.Action == ActionUpdate || c.Action == ActionUnchanged)
@@ -354,32 +364,52 @@ func (b *builder) attachDeviceTypes() {
 	}
 	for _, c := range b.plan.Candidates {
 		typeID, ok := b.deviceTypeOf[c]
-		if c.Kind != fleet.KindDevice || !ok {
+		if (c.Kind != fleet.KindDevice && c.Kind != fleet.KindDeviceClaim) || !ok {
 			continue
 		}
-		want := ""
+		want, blocked := "", ""
 		tc := b.deviceTypeByID[typeID]
-		if usable(tc) {
+		switch {
+		case tc == nil:
+			blocked = TypeDeviceType + "/" + strconv.FormatInt(typeID, 10) + " is not planned; see its record"
+		case !usable(tc):
+			blocked = fmt.Sprintf("%s is not written: %s", tc.Key(), tc.Reason)
+		default:
 			manufacturer, _, _ := unstructured.NestedString(tc.Object.Object, "spec", "manufacturerRef", "name")
-			if usable(b.byKey[fleet.KindManufacturer+"/"+manufacturer]) {
+			switch m := b.byKey[fleet.KindManufacturer+"/"+manufacturer]; {
+			case m == nil:
+				blocked = fmt.Sprintf("%s/%s is not planned", fleet.KindManufacturer, manufacturer)
+			case !usable(m):
+				blocked = fmt.Sprintf("%s is not written: %s", m.Key(), m.Reason)
+			default:
 				want = tc.Name
 			}
 		}
+		device := c.Name
+		if c.Kind == fleet.KindDeviceClaim {
+			device = b.claimDevice[c]
+		}
 		current := ""
-		if obj := existing[c.Name]; obj != nil {
+		if obj := existing[device]; obj != nil {
 			current, _, _ = unstructured.NestedString(obj.Object, "spec", "deviceTypeRef", "name")
 		}
 		ref := want
 		switch {
 		case current != "" && want != "" && current != want:
 			ref = current
-			b.rebound[c] = true
+			if c.Kind == fleet.KindDevice {
+				b.rebound[c] = true
+			}
 		case current != "":
 			ref = current
 		case want != "":
 			c.DependsOn = append(c.DependsOn, tc.Key())
 		}
 		if ref == "" {
+			if c.Kind == fleet.KindDeviceClaim && c.Action == ActionCreate {
+				c.Action, c.Reason = ActionUnresolved, ReasonDeviceTypeUnavailable
+				c.Message = "Fleet requires a DeviceClaim to name its DeviceType, and this device's type has none: " + blocked
+			}
 			continue
 		}
 		_ = unstructured.SetNestedField(c.Object.Object, map[string]any{"name": ref}, "spec", "deviceTypeRef")

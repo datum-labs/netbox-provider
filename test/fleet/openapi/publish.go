@@ -17,7 +17,7 @@ import (
 	"k8s.io/kube-openapi/pkg/spec3"
 )
 
-const manifestPath = "../crds/fleet.datumapis.com.yaml"
+const manifestPath = "fleet-v0.0.4.yaml"
 const manifestDigest = "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"
 const uuidCompletionPath = "device-uuid-completion.patch.json"
 const uuidCompletionDigest = "225e66c230c7c875757892da4823b88d0d59f5078de2bba7c1a2a4814993844c"

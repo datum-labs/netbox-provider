@@ -43,8 +43,9 @@ Each Fleet record in the plan gets one outcome:
 | Unresolved | Needs a mapping decision, or depends on something blocked. |
 
 In the default `Observe` mode nothing is written. Set `spec.mode: Create` to
-apply the plan: racks first, then power feeds, device claims, devices and
-cables. The
+apply the plan: racks first, then power feeds, the hardware catalog, device
+claims, devices and cables. A device claim names its device type, so a device
+whose type is not imported gets no claim or device. The
 status lists conflicts first and never contains serials or tokens. Any failed
 or uncertain read or write is reported as `Unknown`, never `Ready`.
 

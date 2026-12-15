@@ -31,9 +31,9 @@ spec:
     - name: Position
       type: integer
       jsonPath: .spec.placement.position
-    - name: Model
+    - name: Device Type
       type: string
-      jsonPath: .spec.expectedIdentity.model
+      jsonPath: .spec.deviceTypeRef.name
     - name: Age
       type: date
       jsonPath: .metadata.creationTimestamp
@@ -53,28 +53,26 @@ spec:
             type: object
             required:
             - lifecycle
-            - expectedIdentity
+            - deviceTypeRef
             - placement
             x-kubernetes-validations:
             - rule: self.placement == oldSelf.placement
               message: installation placement is immutable; migration requires an explicit handover
             properties:
-              expectedIdentity:
+              deviceTypeRef:
                 type: object
                 required:
-                - model
+                - name
                 properties:
-                  manufacturer:
-                    type: string
-                    maxLength: 253
-                  model:
+                  name:
                     type: string
                     minLength: 1
                     maxLength: 253
-                  serial:
-                    type: string
-                    minLength: 1
-                    maxLength: 253
+                    pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+              expectedSerial:
+                type: string
+                minLength: 1
+                maxLength: 253
               placement:
                 type: object
                 required:
@@ -175,9 +173,9 @@ spec:
     - name: Lifecycle
       type: string
       jsonPath: .spec.lifecycle
-    - name: Role
+    - name: Function
       type: string
-      jsonPath: .spec.role
+      jsonPath: .spec.function
     - name: System UUID
       type: string
       priority: 1
@@ -198,7 +196,7 @@ spec:
       type: date
       jsonPath: .metadata.creationTimestamp
     selectableFields:
-    - jsonPath: .spec.role
+    - jsonPath: .spec.function
     schema:
       openAPIV3Schema:
         type: object
@@ -267,9 +265,15 @@ spec:
                 type: string
                 enum: [Active, Decommissioning, Retired]
                 default: Active
-              role:
+              function:
                 type: string
                 enum: [server, network, power, passive]
+                description: >-
+                  What this box is deployed as. Unset means the device is deployed as its
+                  DeviceType's class. Set it only when this box is used differently from its
+                  model. A Device with neither a function nor a DeviceType with a class has no
+                  function, and consumers such as the registration picker treat it as not
+                  offerable.
               deviceTypeRef:
                 type: object
                 required:
@@ -1380,6 +1384,21 @@ spec:
     storage: true
     subresources:
       status: {}
+    additionalPrinterColumns:
+    - name: Manufacturer
+      type: string
+      jsonPath: .spec.manufacturerRef.name
+    - name: Model
+      type: string
+      jsonPath: .spec.model
+    - name: Class
+      type: string
+      jsonPath: .spec.class
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    selectableFields:
+    - jsonPath: .spec.class
     schema:
       openAPIV3Schema:
         type: object
@@ -1418,6 +1437,13 @@ spec:
                 minLength: 1
                 maxLength: 253
                 pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+              class:
+                type: string
+                enum: [server, network, power, passive]
+                description: >-
+                  What kind of hardware this model is. It is the default function of every
+                  Device of this model that sets no spec.function; read a Device's effective
+                  function, never the class alone.
               modelShape:
                 type: object
                 properties:

@@ -16,6 +16,7 @@ import (
 	"go.miloapis.com/netbox-provider/internal/netbox"
 	"go.miloapis.com/netbox-provider/internal/netbox/netboxtest"
 	"go.miloapis.com/netbox-provider/internal/plan"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -29,7 +30,7 @@ func startReviewedProjectionEnvironment() *envtest.Environment {
 	manifest, err := os.ReadFile(candidate)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(fmt.Sprintf("%x", sha256.Sum256(manifest))).To(Equal("e38954265ea45d6ea1b7539fae68e4462c55663d1744fe7d8964708b43271f06"))
-	server := &envtest.Environment{UseExistingCluster: new(false), CRDDirectoryPaths: []string{candidate, filepath.Join("..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
+	server := &envtest.Environment{UseExistingCluster: new(false), CRDs: candidateWithReleasedClaims(candidate), CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
 	previousConfig, previousClient := cfg, k8sClient
 	cfg, err = server.Start()
 	Expect(err).NotTo(HaveOccurred())
@@ -37,6 +38,35 @@ func startReviewedProjectionEnvironment() *envtest.Environment {
 	k8sClient, err = client.New(cfg, client.Options{Scheme: testScheme})
 	Expect(err).NotTo(HaveOccurred())
 	return server
+}
+
+// candidateWithReleasedClaims reads the candidate manifest and, in memory
+// only, swaps its DeviceClaim CRD for the vendored fixture's. The candidate
+// predates Fleet's change of DeviceClaim to name a DeviceType, which this
+// controller now writes; the projection under review covers only Devices,
+// Cables and PowerFeeds, and the candidate file stays verbatim.
+func candidateWithReleasedClaims(candidate string) []*apiextensionsv1.CustomResourceDefinition {
+	read := func(path string) []*apiextensionsv1.CustomResourceDefinition {
+		options := envtest.CRDInstallOptions{Paths: []string{path}, ErrorIfPathMissing: true}
+		Expect(envtest.ReadCRDFiles(&options)).To(Succeed())
+		return options.CRDs
+	}
+	var claims *apiextensionsv1.CustomResourceDefinition
+	for _, crd := range read(filepath.Join("..", "..", "test", "fleet", "crds", "fleet.datumapis.com.yaml")) {
+		if crd.Spec.Names.Kind == fleet.KindDeviceClaim {
+			claims = crd
+		}
+	}
+	Expect(claims).NotTo(BeNil(), "the vendored CRDs include DeviceClaim")
+	crds := read(candidate)
+	swapped := false
+	for i, crd := range crds {
+		if crd.Spec.Names.Kind == fleet.KindDeviceClaim {
+			crds[i], swapped = claims, true
+		}
+	}
+	Expect(swapped).To(BeTrue(), "the candidate CRDs include DeviceClaim")
+	return crds
 }
 
 func ownsPhysicalField(obj *unstructured.Unstructured, manager string, path ...string) bool {
@@ -360,7 +390,7 @@ var _ = Describe("qualified physical projection", func() {
 		after, err := get(fleet.KindDeviceClaim)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(after.GetUID()).To(Equal(claim.GetUID()))
-		expected, _, _ := unstructured.NestedString(after.Object, "spec", "expectedIdentity", "serial")
+		expected, _, _ := unstructured.NestedString(after.Object, "spec", "expectedSerial")
 		Expect(expected).To(Equal("SYNTH-CHASSIS-0008"))
 		writes = len(h.recorder.Applies())
 		_, err = h.reconcile()
