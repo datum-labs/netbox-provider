@@ -16,6 +16,7 @@ import (
 	"go.miloapis.com/netbox-provider/internal/netbox"
 	"go.miloapis.com/netbox-provider/internal/netbox/netboxtest"
 	"go.miloapis.com/netbox-provider/internal/plan"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -29,14 +30,44 @@ func startReviewedProjectionEnvironment() *envtest.Environment {
 	manifest, err := os.ReadFile(candidate)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(fmt.Sprintf("%x", sha256.Sum256(manifest))).To(Equal("e38954265ea45d6ea1b7539fae68e4462c55663d1744fe7d8964708b43271f06"))
-	server := &envtest.Environment{UseExistingCluster: new(false), CRDDirectoryPaths: []string{candidate, filepath.Join("..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
+	server := &envtest.Environment{UseExistingCluster: new(false), CRDs: candidateWithReleasedClaims(candidate), CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
 	previousConfig, previousClient := cfg, k8sClient
 	cfg, err = server.Start()
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(func() { cfg, k8sClient = previousConfig, previousClient; Expect(server.Stop()).To(Succeed()) })
 	k8sClient, err = client.New(cfg, client.Options{Scheme: testScheme})
 	Expect(err).NotTo(HaveOccurred())
+	awaitServedClaims(Succeed())
 	return server
+}
+
+// candidateWithReleasedClaims reads the candidate manifest and, in memory
+// only, swaps its DeviceClaim CRD for the vendored fixture's. The candidate
+// predates Fleet's change of DeviceClaim to name a DeviceType, which this
+// controller now writes; the projection under review covers only Devices,
+// Cables and PowerFeeds, and the candidate file stays verbatim.
+func candidateWithReleasedClaims(candidate string) []*apiextensionsv1.CustomResourceDefinition {
+	read := func(path string) []*apiextensionsv1.CustomResourceDefinition {
+		options := envtest.CRDInstallOptions{Paths: []string{path}, ErrorIfPathMissing: true}
+		Expect(envtest.ReadCRDFiles(&options)).To(Succeed())
+		return options.CRDs
+	}
+	var claims *apiextensionsv1.CustomResourceDefinition
+	for _, crd := range read(filepath.Join("..", "..", "test", "fleet", "crds", "fleet.datumapis.com.yaml")) {
+		if crd.Spec.Names.Kind == fleet.KindDeviceClaim {
+			claims = crd
+		}
+	}
+	Expect(claims).NotTo(BeNil(), "the vendored CRDs include DeviceClaim")
+	crds := read(candidate)
+	swapped := false
+	for i, crd := range crds {
+		if crd.Spec.Names.Kind == fleet.KindDeviceClaim {
+			crds[i], swapped = claims, true
+		}
+	}
+	Expect(swapped).To(BeTrue(), "the candidate CRDs include DeviceClaim")
+	return crds
 }
 
 func ownsPhysicalField(obj *unstructured.Unstructured, manager string, path ...string) bool {
@@ -118,6 +149,20 @@ func fleetVersions(h *harness) map[string]string {
 // one rack and one device each, and returns pins for the same sites in the
 // reverse order, since the pinned order need not be the scope's.
 func ordinaryPinnedSitesFixture(sites ...int64) (*harness, ObservePins, string) {
+	h := pinnedSitesHarness(sites...)
+	_, err := h.reconcile()
+	Expect(err).NotTo(HaveOccurred())
+	Expect(h.list(fleet.KindRack)).To(HaveLen(len(sites)))
+	Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
+	Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
+	pins, mappingRV := pinSites(h)
+	return h, pins, mappingRV
+}
+
+// pinnedSitesHarness is a Create-mode source scoped to the given fixture
+// sites, each with one active device of type 500, and a mapping for them.
+// Nothing is reconciled.
+func pinnedSitesHarness(sites ...int64) *harness {
 	h := newHarness()
 	data, err := netboxtest.LoadFixture()
 	Expect(err).NotTo(HaveOccurred())
@@ -150,16 +195,20 @@ func ordinaryPinnedSitesFixture(sites ...int64) (*harness, ObservePins, string) 
 		mapping.Spec.Facilities = append(mapping.Spec.Facilities, api.FacilityMapping{SourceType: api.PremisesSourceSite, SourceID: site, FacilityRef: api.LocalObjectReference{Name: testFacility}})
 	}
 	Expect(k8sClient.Update(ctx, &mapping)).To(Succeed())
-	_, err = h.reconcile()
-	Expect(err).NotTo(HaveOccurred())
-	Expect(h.list(fleet.KindRack)).To(HaveLen(len(sites)))
-	Expect(h.list(fleet.KindDeviceType)).To(HaveLen(1))
-	Expect(h.list(fleet.KindManufacturer)).To(HaveLen(1))
+	return h
+}
+
+// pinSites qualifies the harness's synthetic profile and returns the pins
+// and mapping resourceVersion a shared write authority holds for its source.
+func pinSites(h *harness) (ObservePins, string) {
 	syntheticProfile(h)
-	pinned := slices.Clone(sites)
+	source := h.source()
+	var mapping api.NetBoxMapping
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(source), &mapping)).To(Succeed())
+	pinned := slices.Clone(source.Spec.Scope.SiteIDs)
 	slices.Reverse(pinned)
 	pins := ObservePins{Source: client.ObjectKeyFromObject(source), UID: string(source.UID), System: testSystem, URL: h.server.RootURL(), Target: h.namespace, Revision: mapping.Spec.Revision, Schema: h.r.PhysicalSchemaSHA256, Sites: pinned}
-	return h, pins, mapping.ResourceVersion
+	return pins, mapping.ResourceVersion
 }
 
 var _ = Describe("qualified physical projection", func() {
@@ -242,7 +291,7 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(source.Status.PendingReleases[0].UID).To(Equal(string(rack.GetUID())))
 		Expect(condition(source, "Concurrent").Message).To(Equal("keep"))
 		h.recorder = &writeRecorder{}
-		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), SharedWrite: h.r.SharedWrite}
+		h.r = &NetBoxSourceReconciler{Client: k8sClient, APIReader: k8sClient, Fleet: recordingFleetClient(h.recorder), HTTPClient: h.server.Client(), SharedWrite: h.r.SharedWrite, ClaimSchema: h.r.ClaimSchema}
 		syntheticProfile(h)
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
@@ -360,7 +409,7 @@ var _ = Describe("qualified physical projection", func() {
 		after, err := get(fleet.KindDeviceClaim)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(after.GetUID()).To(Equal(claim.GetUID()))
-		expected, _, _ := unstructured.NestedString(after.Object, "spec", "expectedIdentity", "serial")
+		expected, _, _ := unstructured.NestedString(after.Object, "spec", "expectedSerial")
 		Expect(expected).To(Equal("SYNTH-CHASSIS-0008"))
 		writes = len(h.recorder.Applies())
 		_, err = h.reconcile()

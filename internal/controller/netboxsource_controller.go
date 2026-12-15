@@ -82,6 +82,9 @@ const (
 	// ReasonInterimDevices: a Device still holds old components because a
 	// Cable rewrite it waits for has not landed.
 	ReasonInterimDevices = "InterimDevices"
+	// ReasonClaimSchemaUnqualified holds every write while Fleet serves a
+	// DeviceClaim that cannot name its DeviceType.
+	ReasonClaimSchemaUnqualified = "ClaimSchemaUnqualified"
 )
 
 const (
@@ -122,9 +125,12 @@ type NetBoxSourceReconciler struct {
 	PhysicalSourceID, PhysicalSchemaSHA256, PhysicalFleetSchemaSHA256 string
 	PhysicalFleetSchemaMode                                           string
 	ProjectSchema                                                     *fleet.ProjectSchema
-	PhysicalSourceURL, PhysicalTargetNamespace                        string
-	PhysicalSiteID                                                    int64
-	Client                                                            client.Client
+	// ClaimSchema reads the DeviceClaim schema Fleet serves. A source in
+	// Create mode writes nothing until it shows deviceTypeRef; nil holds.
+	ClaimSchema                                ClaimSchemaChecker
+	PhysicalSourceURL, PhysicalTargetNamespace string
+	PhysicalSiteID                             int64
+	Client                                     client.Client
 	// APIReader reads Secrets without caching them cluster-wide.
 	APIReader client.Reader
 	Fleet     client.Client
@@ -289,6 +295,12 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		ObservedAt:      metav1.NewTime(snapshot.ObservedAt),
 		MappingRevision: mapping.Spec.Revision,
 		Counts:          snapshot.Counts(),
+	}
+	if source.Spec.Mode == netboxv1alpha1.SourceModeCreate {
+		if err := r.checkClaimSchema(ctx); err != nil {
+			holdForClaimSchema(set, err)
+			return ctrl.Result{RequeueAfter: pollInterval}, r.updateStatus(ctx, &source)
+		}
 	}
 	if source.Spec.Mode == netboxv1alpha1.SourceModeCreate && len(status.PendingReleases) > 0 {
 		set(ConditionApplied, metav1.ConditionUnknown, ReasonReleasePending, "checking pending releases before planning writes")

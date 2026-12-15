@@ -28,24 +28,34 @@ var _ = Describe("hardware catalog", func() {
 		return obj
 	}
 
-	It("adds deviceTypeRef to Devices it applied once their type is written, and Fleet refuses to rebind it", func() {
+	It("writes a device's claim and Device only once their type is written, both naming it, and Fleet refuses to rebind the Device", func() {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
 		// A name Fleet rejects leaves the catalog unwritten at first.
 		h.server.Set(netbox.CollectionManufacturers, 50, "name", " Example Vendor")
 		_, err := h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(recordFor(h.source(), "dcim/manufacturers/50", "").Reason).To(Equal(plan.ReasonCanonicalNameInvalid))
-		_, has, _ := unstructured.NestedFieldNoCopy(device(h).Object, "spec", "deviceTypeRef")
-		Expect(has).To(BeFalse(), "the Device is created without waiting for its type")
+		s := h.source()
+		Expect(recordFor(s, "dcim/manufacturers/50", "").Reason).To(Equal(plan.ReasonCanonicalNameInvalid))
+		Expect(recordFor(s, "dcim/devices/1000", "DeviceClaim").Reason).To(Equal(plan.ReasonDeviceTypeUnavailable))
+		Expect(recordFor(s, "dcim/devices/1000", "Device").Reason).To(Equal(plan.ReasonDependencyBlocked))
+		Expect(h.list(fleet.KindDeviceClaim)).To(BeEmpty(), "Fleet requires a claim to name its DeviceType")
+		Expect(h.list(fleet.KindDevice)).To(BeEmpty())
 
 		h.server.Set(netbox.CollectionManufacturers, 50, "name", "Example Vendor")
 		h.r.Now = func() time.Time { return testNow.Add(time.Hour) }
 		_, err = h.reconcile()
 		Expect(err).NotTo(HaveOccurred())
-		s := h.source()
+		s = h.source()
 		Expect(recordFor(s, "dcim/device-types/500", "DeviceType").State).To(Equal(netboxv1alpha1.RecordStateCreated))
-		Expect(recordFor(s, "dcim/devices/1000", "Device").State).To(Equal(netboxv1alpha1.RecordStateUpdated))
+		Expect(recordFor(s, "dcim/devices/1000", "DeviceClaim").State).To(Equal(netboxv1alpha1.RecordStateCreated))
+		Expect(recordFor(s, "dcim/devices/1000", "Device").State).To(Equal(netboxv1alpha1.RecordStateCreated))
 		ref, _, _ := unstructured.NestedString(device(h).Object, "spec", "deviceTypeRef", "name")
+		Expect(ref).To(Equal(typeName))
+		claimRef, _, _ := unstructured.NestedString(device(h).Object, "spec", "claimRef", "name")
+		claim := &unstructured.Unstructured{}
+		claim.SetGroupVersionKind(fleet.GVK(fleet.KindDeviceClaim))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: claimRef}, claim)).To(Succeed())
+		ref, _, _ = unstructured.NestedString(claim.Object, "spec", "deviceTypeRef", "name")
 		Expect(ref).To(Equal(typeName))
 
 		// Fleet itself rejects rebinding, which is why the plan never tries.

@@ -187,6 +187,62 @@ keeps identity immutable, so the placeholder has to be removed in Fleet by
 whoever owns that inventory before the identified Device can be created;
 the next reconcile then creates it.
 
+## A claim has no DeviceType
+
+**Signs.** A device's DeviceClaim is `Unresolved/DeviceTypeUnavailable` or
+`Unresolved/DeviceTypeHeightMismatch`. A Device not yet in Fleet is
+`Unresolved/DependencyBlocked`; a Device already in Fleet is still updated.
+
+**What happened.** Fleet requires every DeviceClaim to name its DeviceType,
+and the controller has not written one for the device's NetBox type. The
+claim's message names the DeviceType or Manufacturer that is not written and
+its reason, such as `ModelKeyCollision`, `CatalogDuplicate` or
+`CanonicalNameInvalid`, or the DeviceType that is missing, being deleted or
+records another height than the claim's rack units. Fleet would refuse such a
+claim, so it is not sent. A claim already in Fleet keeps the type it names.
+
+**To resolve it**, fix the cause the message names in NetBox, or settle the
+duplicate in Fleet as the [design](../architecture/design.md#hardware-catalog)
+describes. The next reconcile writes the DeviceType, then the claim and the
+Device, both naming it.
+
+**Fleet does not serve the reference yet.** A source in `Create` mode reports
+`Applied=Unknown` and `Ready=False` with reason `ClaimSchemaUnqualified` and
+`physical Fleet claim schema predates deviceTypeRef; deploy Fleet with fleet#682 first`.
+It has written nothing. Deploy a Fleet with datum-cloud/fleet#682; the source
+checks again at the poll interval and proceeds. To see what Fleet serves, save
+the document as in step 1 of
+[Requalify after a Fleet schema change](#requalify-after-a-fleet-schema-change);
+the publisher's `-served` output ends with a `claim` line.
+
+**After Fleet requires the reference.** Claims written before Fleet required
+`deviceTypeRef` have none. Each is an `Update` on the next reconcile, which
+adds the reference in place; nothing needs to be done. A claim Fleet's
+admission still refuses, for a reason the plan could not see, is
+`Quarantined/Rejected` with Fleet's message.
+
+## Requalify after a Fleet schema change
+
+**Signs.** A source in project OpenAPI mode holds with `physical Fleet schema
+unqualified`, or `check-schema-access --project-openapi-v3` reports an
+inventory pin mismatch.
+
+**What happened.** Fleet now serves a Device, Cable or PowerFeed schema that
+the configured `physicalFleetSchemaSHA256` does not describe.
+
+**To requalify:**
+
+1. Save the document Fleet serves, read-only, with the manager's project
+   kubeconfig:
+   `kubectl --kubeconfig <project-kubeconfig> get --raw /openapi/v3/apis/fleet.datumapis.com/v1alpha1 > served.json`.
+2. From a checkout of the release you run, print its digests:
+   `(cd test/fleet/openapi && go run . -served /absolute/path/to/served.json)`.
+3. Find the combined digest among the
+   [reviewed pins](../../test/fleet/README.md#later-fleet-schema-pins). If it
+   is there, set `physicalFleetSchemaSHA256` to it. If it is not, the schema
+   needs review and a release that adds its pin; never configure an observed
+   digest that no release lists, because the manager refuses it.
+
 ## Observe the shared pinned-site source
 
 One source can be pinned to between 1 and 64 NetBox sites. The pinned sites

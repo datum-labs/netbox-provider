@@ -94,13 +94,6 @@ type RackSpec struct {
 	HeightUnits int32          `json:"heightUnits,omitempty"`
 }
 
-// ExpectedIdentity is the written subset of DeviceClaim.spec.expectedIdentity.
-type ExpectedIdentity struct {
-	Manufacturer string `json:"manufacturer,omitempty"`
-	Model        string `json:"model"`
-	Serial       string `json:"serial,omitempty"`
-}
-
 // Placement is typed installation placement. Position, Height and Face are
 // set only for RackUnits placement.
 type Placement struct {
@@ -114,10 +107,15 @@ type Placement struct {
 
 // DeviceClaimSpec is the written subset of DeviceClaim.spec.
 type DeviceClaimSpec struct {
-	DisplayName      string           `json:"displayName,omitempty"`
-	Lifecycle        string           `json:"lifecycle"`
-	ExpectedIdentity ExpectedIdentity `json:"expectedIdentity"`
-	Placement        Placement        `json:"placement"`
+	DisplayName string `json:"displayName,omitempty"`
+	Lifecycle   string `json:"lifecycle"`
+	// DeviceTypeRef names the planned hardware model. Fleet requires it; it
+	// is a pointer only because the plan sets it once the DeviceType is
+	// resolved, and a claim without one is never written.
+	DeviceTypeRef *LocalReference `json:"deviceTypeRef,omitempty"`
+	// ExpectedSerial is the reviewed chassis serial of the planned unit.
+	ExpectedSerial string    `json:"expectedSerial,omitempty"`
+	Placement      Placement `json:"placement"`
 }
 
 // ModelShape is the written subset of Device.spec.modelShape.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,19 +10,68 @@ import (
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"go.miloapis.com/netbox-provider/internal/fleet"
 	"k8s.io/client-go/rest"
+	"k8s.io/kube-openapi/pkg/spec3"
 )
 
-func TestReleasedQualification(t *testing.T) {
-	testQualification(t, nil, fleet.ReviewedProjectSchema, fleet.UUIDCompletionProjectSchema)
+// pins lists every reviewed pin built from a manifest here, with the
+// manifest and whether the Device UUID completion patch is applied.
+var pins = []struct {
+	pin, manifest  string
+	uuidCompletion bool
+}{
+	{fleet.ReviewedProjectSchema, "v0.0.4", false},
+	{fleet.UUIDCompletionProjectSchema, "v0.0.4", true},
+	{fleet.ClaimModelProjectSchema, "claim-model", false},
+	{fleet.ClaimModelUUIDCompletionProjectSchema, "claim-model", true},
 }
 
-func TestUUIDCompletionQualification(t *testing.T) {
-	testQualification(t, uuidCompletionPatch(), fleet.UUIDCompletionProjectSchema, fleet.ReviewedProjectSchema)
+// claimModel lists the pins whose document serves a DeviceClaim that names
+// its DeviceType. A source writes nothing under the others, even where its
+// pin qualifies the Device schema.
+var claimModel = map[string]bool{fleet.ClaimModelProjectSchema: true, fleet.ClaimModelUUIDCompletionProjectSchema: true}
+
+// Each document qualifies under its own pin and no other.
+func TestQualification(t *testing.T) {
+	for _, tc := range pins {
+		t.Run(tc.manifest+"/"+map[bool]string{false: "release", true: "uuid-completion"}[tc.uuidCompletion], func(t *testing.T) {
+			var patch jsonpatch.Patch
+			if tc.uuidCompletion {
+				patch = uuidCompletionPatch()
+			}
+			var others []string
+			for _, other := range pins {
+				if other.pin != tc.pin {
+					others = append(others, other.pin)
+				}
+			}
+			testQualification(t, publishedSchema(tc.manifest, patch), tc.pin, others)
+		})
+	}
 }
 
-func testQualification(t *testing.T, patch jsonpatch.Patch, accepted, other string) {
+// The digests a served document reports are those Qualify compares.
+func TestProjectSchemaDigests(t *testing.T) {
+	data, err := json.Marshal(publishedSchema("claim-model", uuidCompletionPatch()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	combined, _, metadata, err := fleet.ProjectSchemaDigests(data)
+	if err != nil || combined != fleet.ClaimModelUUIDCompletionProjectSchema || metadata != "af3230fdcd460d542a2a300e92e8bc110de9c7fd9f43391445007c8f8f7eef2b" {
+		t.Fatalf("%s %s %v", combined, metadata, err)
+	}
+	if err := fleet.CheckClaimDocument(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := fleet.CheckClaimDocument([]byte(`{"openapi":"3.0.0"}`)); err == nil || errors.Is(err, fleet.ErrClaimSchemaPredatesModel) {
+		t.Fatalf("a document without DeviceClaim: %v", err)
+	}
+	if _, _, _, err := fleet.ProjectSchemaDigests([]byte(`{"openapi":"3.0.0"}`)); err == nil {
+		t.Fatal("a document without the inventory routes has digests")
+	}
+}
+
+func testQualification(t *testing.T, document *spec3.OpenAPI, accepted string, others []string) {
 	t.Helper()
-	document := publishedSchema(patch)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet || req.URL.Path != "/openapi/v3/apis/fleet.datumapis.com/v1alpha1" {
 			t.Error("unexpected request")
@@ -50,7 +100,13 @@ func testQualification(t *testing.T, patch jsonpatch.Patch, accepted, other stri
 		}
 	}
 	check(accepted, "")
-	check(other, "inventory pin mismatch")
+	claimErr := reader.CheckClaimSchema(t.Context())
+	if want := claimModel[accepted]; (want && claimErr != nil) || (!want && !errors.Is(claimErr, fleet.ErrClaimSchemaPredatesModel)) {
+		t.Fatalf("claim schema: %v", claimErr)
+	}
+	for _, other := range others {
+		check(other, "inventory pin mismatch")
+	}
 	check(fleet.CandidateProjectSchema, "inventory and metadata pin mismatch")
 	for name, want := range map[string]string{"com.datumapis.fleet.v1alpha1.Device": "inventory pin mismatch", "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta": "metadata pin mismatch"} {
 		component := document.Components.Schemas[name]

@@ -18,16 +18,17 @@ import (
 
 // Reasons for the hardware catalog.
 const (
-	ReasonManufacturerAbsent      = "ManufacturerAbsent"
-	ReasonCanonicalNameInvalid    = "CanonicalNameInvalid"
-	ReasonCanonicalNameCollision  = "CanonicalNameCollision"
-	ReasonModelKeyInvalid         = "ModelKeyInvalid"
-	ReasonModelKeyCollision       = "ModelKeyCollision"
-	ReasonTemplatesInvalid        = "TemplatesInvalid"
-	ReasonCatalogDuplicate        = "CatalogDuplicate"
-	deviceTypeReboundMessage      = "NetBox moved the device to another device type; Fleet never removes or rebinds a Device's deviceTypeRef"
-	deviceTypeManufacturerMessage = "the device type's manufacturer changed in NetBox; Fleet keeps a DeviceType's manufacturerRef immutable"
-	deviceTypeModelMessage        = "the device type's model key changed in NetBox; Fleet keeps a DeviceType's model immutable"
+	ReasonManufacturerAbsent       = "ManufacturerAbsent"
+	ReasonCanonicalNameInvalid     = "CanonicalNameInvalid"
+	ReasonCanonicalNameCollision   = "CanonicalNameCollision"
+	ReasonModelKeyInvalid          = "ModelKeyInvalid"
+	ReasonModelKeyCollision        = "ModelKeyCollision"
+	ReasonTemplatesInvalid         = "TemplatesInvalid"
+	ReasonCatalogDuplicate         = "CatalogDuplicate"
+	ReasonDeviceTypeHeightMismatch = "DeviceTypeHeightMismatch"
+	deviceTypeReboundMessage       = "NetBox moved the device to another device type; Fleet never removes or rebinds a Device's deviceTypeRef"
+	deviceTypeManufacturerMessage  = "the device type's manufacturer changed in NetBox; Fleet keeps a DeviceType's manufacturerRef immutable"
+	deviceTypeModelMessage         = "the device type's model key changed in NetBox; Fleet keeps a DeviceType's model immutable"
 )
 
 // Source record types for the catalog.
@@ -338,11 +339,21 @@ func (b *builder) catalogDuplicates() {
 	}
 }
 
-// attachDeviceTypes sets each planned Device's deviceTypeRef. A Device whose
-// type is not written in this plan keeps the reference it already has, since
-// Fleet never lets one be removed, or is created without one. A Device whose
-// NetBox type changed keeps its reference and is quarantined after
-// reconciliation: Fleet never rebinds it.
+// attachDeviceTypes sets each planned Device's and DeviceClaim's
+// deviceTypeRef. A Device whose type is not written in this plan keeps the
+// reference it already has, since Fleet never lets one be removed; without
+// one, its claim is unresolved and blocks it. A Device whose NetBox type
+// changed keeps its reference and is quarantined after reconciliation: Fleet
+// never rebinds it.
+//
+// A DeviceClaim names the type its Device names, so Fleet matches the
+// arriving Device to its slot: the existing Device's reference, or else the
+// DeviceType planned for the NetBox device type. A claim that names a planned
+// DeviceType depends on it, so the type is applied first; Fleet refuses a
+// claim whose DeviceType does not exist. A claim whose type cannot be named
+// is unresolved and not written, and its Device is blocked with it. An
+// existing claim without a reference, written before Fleet required one,
+// gains it in place on its next Update.
 func (b *builder) attachDeviceTypes() {
 	usable := func(c *Candidate) bool {
 		return c != nil && (c.Action == ActionCreate || c.Action == ActionUpdate || c.Action == ActionUnchanged)
@@ -354,16 +365,40 @@ func (b *builder) attachDeviceTypes() {
 	}
 	for _, c := range b.plan.Candidates {
 		typeID, ok := b.deviceTypeOf[c]
-		if c.Kind != fleet.KindDevice || !ok {
+		if (c.Kind != fleet.KindDevice && c.Kind != fleet.KindDeviceClaim) || !ok {
 			continue
 		}
-		want := ""
+		want, blocked := "", ""
 		tc := b.deviceTypeByID[typeID]
-		if usable(tc) {
+		switch {
+		case tc == nil:
+			blocked = TypeDeviceType + "/" + strconv.FormatInt(typeID, 10) + " is not planned; see its record"
+		case !usable(tc):
+			blocked = fmt.Sprintf("%s is not written: %s", tc.Key(), tc.Reason)
+		default:
 			manufacturer, _, _ := unstructured.NestedString(tc.Object.Object, "spec", "manufacturerRef", "name")
-			if usable(b.byKey[fleet.KindManufacturer+"/"+manufacturer]) {
+			switch m := b.byKey[fleet.KindManufacturer+"/"+manufacturer]; {
+			case m == nil:
+				blocked = fmt.Sprintf("%s/%s is not planned", fleet.KindManufacturer, manufacturer)
+			case !usable(m):
+				blocked = fmt.Sprintf("%s is not written: %s", m.Key(), m.Reason)
+			default:
 				want = tc.Name
 			}
+		}
+		if c.Kind == fleet.KindDeviceClaim {
+			ref, reason, message := b.claimType(c, tc, want, blocked, existing)
+			if ref == "" {
+				if c.Action == ActionCreate {
+					c.Action, c.Reason, c.Message = ActionUnresolved, reason, message
+				}
+				continue
+			}
+			if ref == want {
+				c.DependsOn = append(c.DependsOn, tc.Key())
+			}
+			setTypeRef(c, ref)
+			continue
 		}
 		current := ""
 		if obj := existing[c.Name]; obj != nil {
@@ -382,9 +417,94 @@ func (b *builder) attachDeviceTypes() {
 		if ref == "" {
 			continue
 		}
-		_ = unstructured.SetNestedField(c.Object.Object, map[string]any{"name": ref}, "spec", "deviceTypeRef")
-		annotations := c.Object.GetAnnotations()
-		annotations[AnnotationAppliedDigest] = AppliedDigest(c.Object)
-		c.Object.SetAnnotations(annotations)
+		setTypeRef(c, ref)
 	}
+}
+
+func setTypeRef(c *Candidate, ref string) {
+	_ = unstructured.SetNestedField(c.Object.Object, map[string]any{"name": ref}, "spec", "deviceTypeRef")
+	annotations := c.Object.GetAnnotations()
+	annotations[AnnotationAppliedDigest] = AppliedDigest(c.Object)
+	c.Object.SetAnnotations(annotations)
+}
+
+// claimType returns the DeviceType a claim names, or why it can name none.
+// It is the type its existing Device names; else the type this plan writes
+// for the device's NetBox type; else the type the stored claim already
+// names, so a claim is not stranded when its NetBox type stops being
+// written. A claim whose reference Fleet's admission checks, on create or
+// when it changes, must name a DeviceType that exists, is not being deleted
+// and, for RackUnits placement, records the claim's height when it records
+// one; otherwise Fleet would refuse the write.
+func (b *builder) claimType(c, tc *Candidate, want, blocked string, devices map[string]*unstructured.Unstructured) (string, string, string) {
+	var stored *unstructured.Unstructured
+	for i := range b.in.Existing[fleet.KindDeviceClaim] {
+		if obj := &b.in.Existing[fleet.KindDeviceClaim][i]; obj.GetName() == c.Name {
+			stored = obj
+		}
+	}
+	storedRef := ""
+	if stored != nil {
+		storedRef, _, _ = unstructured.NestedString(stored.Object, "spec", "deviceTypeRef", "name")
+		b.standing[c.Key()] = true
+	}
+	ref := ""
+	if obj := devices[b.claimDevice[c]]; obj != nil {
+		ref, _, _ = unstructured.NestedString(obj.Object, "spec", "deviceTypeRef", "name")
+	}
+	if ref == "" {
+		ref = want
+	}
+	if ref == "" {
+		ref = storedRef
+	}
+	if ref == "" {
+		return "", ReasonDeviceTypeUnavailable, "Fleet requires a DeviceClaim to name its DeviceType, and this device's type has none: " + blocked
+	}
+	if stored != nil && storedRef == ref {
+		return ref, "", ""
+	}
+	var spec map[string]any
+	if ref == want {
+		spec, _ = tc.Object.Object["spec"].(map[string]any)
+	} else {
+		var model *unstructured.Unstructured
+		for i := range b.in.Existing[fleet.KindDeviceType] {
+			if obj := &b.in.Existing[fleet.KindDeviceType][i]; obj.GetName() == ref {
+				model = obj
+			}
+		}
+		switch {
+		case model == nil:
+			return "", ReasonDeviceTypeUnavailable, fmt.Sprintf("DeviceType %s does not exist in the target namespace, and Fleet refuses a claim that names it", ref)
+		case model.GetDeletionTimestamp() != nil:
+			return "", ReasonDeviceTypeUnavailable, fmt.Sprintf("DeviceType %s is being deleted, and Fleet refuses a claim that names it", ref)
+		}
+		spec, _ = model.Object["spec"].(map[string]any)
+	}
+	scope, _, _ := unstructured.NestedString(c.Object.Object, "spec", "placement", "scope")
+	height, hasHeight, _ := unstructured.NestedFieldNoCopy(c.Object.Object, "spec", "placement", "height")
+	units, hasUnits, _ := unstructured.NestedFieldNoCopy(spec, "modelShape", "heightUnits")
+	if scope == string(netboxv1alpha1.PlacementScopeRackUnits) && hasHeight && hasUnits {
+		claimed, ok1 := number(height)
+		recorded, ok2 := number(units)
+		if ok1 && ok2 && claimed != recorded {
+			return "", ReasonDeviceTypeHeightMismatch, fmt.Sprintf("the claim spans %vU but DeviceType %s records %vU, and Fleet refuses a claim whose height differs from its model's", claimed, ref, recorded)
+		}
+	}
+	return ref, "", ""
+}
+
+func number(v any) (float64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case float64:
+		return n, true
+	}
+	return 0, false
 }
