@@ -8,9 +8,9 @@ stays the owner of the schema.
 | Field | Value |
 | --- | --- |
 | Source repository | `datum-cloud/fleet` |
-| Fleet change | [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682) at its head `17da8fded4b96abf7d254852721c439dd9905d1f`, not yet in a release |
-| Last commit touching the file | `d781921e285077a7dd52561d6c7044a27423e98c` |
-| sha256 | `be59a864c93174ae37413fe2df147a4b6c89df940f914d30572f8098105caf97` |
+| Fleet change | [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682) at its head `ac1ae7df603aefe9cecc7f818dbf16908ad10ebc`, not yet in a release |
+| Last commit touching the file | `ac1ae7df603aefe9cecc7f818dbf16908ad10ebc` |
+| sha256 | `faa5a8206e68afeaac276366d4324e1a355137cf564da879e72a2525db33850c` |
 
 This is the first schema in which a DeviceClaim names its DeviceType in
 `deviceTypeRef` and its serial in `expectedSerial`; earlier releases require
@@ -46,7 +46,7 @@ The projection and staged-ownership regressions verify the file digest and insta
 
 ## Released project OpenAPI pin
 
-`fleet.ReviewedProjectSchema` is the project OpenAPI pin for Fleet release `v0.0.4`. The [offline publisher](openapi/publish.go) builds Fleet's published OpenAPI v3 document for Device, Cable and PowerFeed from `openapi/fleet-v0.0.4.yaml` alone, after checking its SHA-256, with the upstream apiextensions OpenAPI builder this module pins (`k8s.io/apiextensions-apiserver`, selectable fields enabled). The same builder supplies the five Kubernetes metadata components. No overlay or patch is applied: the pin describes the schema the Fleet release serves. A deployment that patches Fleet's inventory CRDs does not qualify against it, with the one reviewed exception below.
+`fleet.ReviewedProjectSchema` is the project OpenAPI pin for Fleet release `v0.0.4`. The [offline publisher](openapi/publish.go) builds Fleet's published OpenAPI v3 document for Device, Cable and PowerFeed from `openapi/fleet-v0.0.4.yaml` alone, after checking its SHA-256, with the upstream apiextensions OpenAPI builder this module pins (`k8s.io/apiextensions-apiserver`, selectable fields enabled). The same builder supplies the five Kubernetes metadata components. No overlay or patch is applied: the pin describes the schema the Fleet release serves. Fleet releases through `v0.0.16` ship the same inventory manifest, so the pin and the UUID completion pin below cover them too. A deployment that patches Fleet's inventory CRDs does not qualify against it, with the one reviewed exception below.
 
 | Digest | Value |
 | --- | --- |
@@ -69,4 +69,32 @@ The reproduction matches a server only when that server builds OpenAPI with the 
 
 From the provider root, run `go test -count=1 ./test/fleet/openapi`. To inspect the source-built JSON, run `(cd test/fleet/openapi && go run .)`, adding `-uuid-completion` for the patched document. None of these commands contacts a cluster. The test exercises the actual qualifier against both documents and rejects the other pin, the candidate pin and single-component description drift.
 
-To move the pins to a later Fleet release, replace `openapi/fleet-v0.0.4.yaml` with that release's file and update together: its description above, `manifestPath` and `manifestDigest` in the publisher, and the digests here, for both pins, and in `internal/fleet/project_schema.go`. A new pin is a separate review.
+## Later Fleet schema pins
+
+Fleet's later inventory CRDs change the Device schema, so a deployment that
+serves them does not qualify under the release pins above. Qualification
+digests only Device, Cable and PowerFeed and their metadata components, so a
+DeviceClaim change alone, such as datum-cloud/fleet#682's, never moves a pin;
+a Device change does. Each manifest below is reproduced unpatched and with the
+UUID completion patch, which still applies to it. The metadata components are
+the same as the release's.
+
+| Manifest | Source | Combined pin (unpatched) | Combined pin (UUID completion) |
+| --- | --- | --- | --- |
+| `claim-model`: [the vendored fixture](crds/fleet.datumapis.com.yaml) | datum-cloud/fleet#682 at `ac1ae7df`. A Device names its function, and drive status records `absent` | `ClaimModelProjectSchema` `a63bbcd925466429eee164e4a4a591ce9bab67669a46da4e2d5cd4fe933a27bb` | `ClaimModelUUIDCompletionProjectSchema` `906ddde8d7664528531e2823e84dbf8263568f4659ee717814d313999babd02e` |
+| `main-f8698013`: [`openapi/fleet-main-f8698013.yaml`](openapi/fleet-main-f8698013.yaml), sha256 `dc408a43d8438fde21238662d10bf4a71629e2d8764047aa170408ceb437731b` | Fleet `main` at `f86980130fc5f6c1a8c59aeb85ad31170762f011`, the file's last commit. It adds the last BMC credential sent to Device status, and still has the old DeviceClaim. A merge of #682 into it serves the same three components | `CredentialProjectSchema` `e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8` | `CredentialUUIDCompletionProjectSchema` `7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8` |
+
+`internal/fleet/project_schema.go` keeps every pin with its inventory and
+metadata subset digests. The publisher builds any manifest with
+`-manifest <name>`, adding `-uuid-completion` for the patched document and
+`-digests` to print the three digests instead of the document. Before naming a
+pin in a deployment's configuration, compare the document the deployment
+serves with it: save the response of
+`GET /openapi/v3/apis/fleet.datumapis.com/v1alpha1` from the project
+control plane, then run `(cd test/fleet/openapi && go run . -served <file>)`.
+The combined digest must equal a pin above. A digest that matches no pin is not
+a pin: the schema it describes needs review and a release that adds it.
+
+To add a pin, vendor the Fleet manifest verbatim and update together: the
+`manifests` table in the publisher, the `pins` table in its test, the tables
+here, and `internal/fleet/project_schema.go`. A new pin is a separate review.

@@ -210,6 +210,28 @@ adds the reference in place; nothing needs to be done. A claim Fleet's
 admission refuses is `Quarantined/Rejected` with Fleet's message, for example
 when its DeviceType records a height other than the claim's rack units.
 
+## Requalify after a Fleet schema change
+
+**Signs.** A source in project OpenAPI mode holds with `physical Fleet schema
+unqualified`, or `check-schema-access --project-openapi-v3` reports an
+inventory pin mismatch.
+
+**What happened.** Fleet now serves a Device, Cable or PowerFeed schema that
+the configured `physicalFleetSchemaSHA256` does not describe.
+
+**To requalify:**
+
+1. Save the document Fleet serves, read-only, with the manager's project
+   kubeconfig:
+   `kubectl --kubeconfig <project-kubeconfig> get --raw /openapi/v3/apis/fleet.datumapis.com/v1alpha1 > served.json`.
+2. From a checkout of the release you run, print its digests:
+   `(cd test/fleet/openapi && go run . -served /absolute/path/to/served.json)`.
+3. Find the combined digest among the
+   [reviewed pins](../../test/fleet/README.md#later-fleet-schema-pins). If it
+   is there, set `physicalFleetSchemaSHA256` to it. If it is not, the schema
+   needs review and a release that adds its pin; never configure an observed
+   digest that no release lists, because the manager refuses it.
+
 ## Observe the shared pinned-site source
 
 One source can be pinned to between 1 and 64 NetBox sites. The pinned sites

@@ -1,4 +1,6 @@
-// Command publish reproduces the three Fleet OpenAPI documents without a cluster.
+// Command publish reproduces Fleet's published OpenAPI document for Device,
+// Cable and PowerFeed from a reviewed inventory manifest, without a cluster.
+// With -served it instead prints the digests of a document a server returned.
 package main
 
 import (
@@ -11,14 +13,21 @@ import (
 	"os"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"go.miloapis.com/netbox-provider/internal/fleet"
 	extensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/controller/openapi/builder"
 	kubeYaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/kube-openapi/pkg/spec3"
 )
 
-const manifestPath = "fleet-v0.0.4.yaml"
-const manifestDigest = "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"
+// manifests are the reviewed Fleet inventory manifests, by name, with their
+// SHA-256. test/fleet/README.md records where each came from.
+var manifests = map[string][2]string{
+	"v0.0.4":        {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
+	"claim-model":   {"../crds/fleet.datumapis.com.yaml", "faa5a8206e68afeaac276366d4324e1a355137cf564da879e72a2525db33850c"},
+	"main-f8698013": {"fleet-main-f8698013.yaml", "dc408a43d8438fde21238662d10bf4a71629e2d8764047aa170408ceb437731b"},
+}
+
 const uuidCompletionPath = "device-uuid-completion.patch.json"
 const uuidCompletionDigest = "225e66c230c7c875757892da4823b88d0d59f5078de2bba7c1a2a4814993844c"
 
@@ -33,8 +42,12 @@ func input(name, digest string) []byte {
 	return data
 }
 
-func publishedSchema(devicePatch jsonpatch.Patch) *spec3.OpenAPI {
-	manifest := input(manifestPath, manifestDigest)
+func publishedSchema(release string, devicePatch jsonpatch.Patch) *spec3.OpenAPI {
+	source, ok := manifests[release]
+	if !ok {
+		panic("unknown manifest: " + release)
+	}
+	manifest := input(source[0], source[1])
 	decoder := kubeYaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	var documents []*spec3.OpenAPI
 	for {
@@ -91,13 +104,34 @@ func uuidCompletionPatch() jsonpatch.Patch {
 }
 
 func main() {
+	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model or main-f8698013")
 	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
+	digests := flag.Bool("digests", false, "print the document's combined, inventory and metadata digests instead of the document")
+	served := flag.String("served", "", "print the digests of this file, a document a server returned, and build nothing")
 	flag.Parse()
-	var patch jsonpatch.Patch
-	if *uuidCompletion {
-		patch = uuidCompletionPatch()
+	var data []byte
+	if *served != "" {
+		var err error
+		if data, err = os.ReadFile(*served); err != nil {
+			panic(err)
+		}
+	} else {
+		var patch jsonpatch.Patch
+		if *uuidCompletion {
+			patch = uuidCompletionPatch()
+		}
+		var err error
+		if data, err = json.Marshal(publishedSchema(*release, patch)); err != nil {
+			panic(err)
+		}
+		if !*digests {
+			_, _ = os.Stdout.Write(append(data, '\n'))
+			return
+		}
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(publishedSchema(patch)); err != nil {
+	combined, inventory, metadata, err := fleet.ProjectSchemaDigests(data)
+	if err != nil {
 		panic(err)
 	}
+	fmt.Printf("combined %s\ninventory %s\nmetadata %s\n", combined, inventory, metadata)
 }

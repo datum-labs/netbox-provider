@@ -717,6 +717,7 @@ spec:
                                       capacityBytes: {type: integer, minimum: 0}
                                       encryptionStatus: {type: string, maxLength: 63}
                                       inVolume: {type: boolean}
+                                      absent: {type: boolean}
               conditions:
                 type: array
                 maxItems: 8
