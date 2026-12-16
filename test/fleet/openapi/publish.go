@@ -1,8 +1,10 @@
 // Command publish reproduces Fleet's published OpenAPI document for Device,
 // Cable, PowerFeed and DeviceClaim from a reviewed inventory manifest, without
 // a cluster.
-// With -served it instead prints the digests of a document a server returned,
-// and whether its DeviceClaim is the shape this controller writes.
+// With -crds it instead builds from CustomResourceDefinitions a deployment
+// rendered, and prints the digests Fleet will serve for them. With -served it
+// prints the digests of a document a server returned. Both also say whether
+// the DeviceClaim is the shape this controller writes.
 package main
 
 import (
@@ -49,7 +51,10 @@ func publishedSchema(release string, devicePatch jsonpatch.Patch) *spec3.OpenAPI
 	if !ok {
 		panic("unknown manifest: " + release)
 	}
-	manifest := input(source[0], source[1])
+	return buildSchema(input(source[0], source[1]), devicePatch)
+}
+
+func buildSchema(manifest []byte, devicePatch jsonpatch.Patch) *spec3.OpenAPI {
 	decoder := kubeYaml.NewYAMLOrJSONDecoder(bytes.NewReader(manifest), 4096)
 	var documents []*spec3.OpenAPI
 	for {
@@ -109,12 +114,24 @@ func main() {
 	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model or inventory-size")
 	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
 	digests := flag.Bool("digests", false, "print the document's combined, inventory and metadata digests instead of the document")
+	crds := flag.String("crds", "", "print the digests of the document Fleet serves for this file of CustomResourceDefinitions, patches already applied")
 	served := flag.String("served", "", "print the digests of this file, a document a server returned, and build nothing")
 	flag.Parse()
+	if *crds != "" && (*served != "" || *uuidCompletion) {
+		panic("-crds takes neither -served nor -uuid-completion")
+	}
 	var data []byte
 	if *served != "" {
 		var err error
 		if data, err = os.ReadFile(*served); err != nil {
+			panic(err)
+		}
+	} else if *crds != "" {
+		manifest, err := os.ReadFile(*crds)
+		if err != nil {
+			panic(err)
+		}
+		if data, err = json.Marshal(buildSchema(manifest, nil)); err != nil {
 			panic(err)
 		}
 	} else {

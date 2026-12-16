@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,5 +141,32 @@ func TestProjectTransportAndBodyReasons(t *testing.T) {
 				t.Fatalf("unexpected reason: %v", err)
 			}
 		})
+	}
+}
+
+// acceptedPins is every reviewed pin as a literal, so a changed constant fails
+// here as a removed one does. A deployment names its pin in its own
+// configuration, which this repository cannot see, and writes nothing once the
+// pin is gone. Remove a line only after every deployment has moved off it.
+var acceptedPins = []string{
+	"ca117940bb164de35ba63a6717c12e9830f4eb13c969913732c7d3ed1537c392",
+	"35f985b50498c1403d10af1b7d6b40d36d0f63188a1543d66a7711353b545da8",
+	"f3d2bc440f3283934b3156fca20617886c23529271cd6dc3888a8d18ed5ba002",
+	"e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8",
+	"7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8",
+	"10fd4642a762ec047011ae209a5f8a2e71b17292c408fd5b82482a6dd5a4887e",
+	"5141dc927f688b34a0d53a82c9905dec64a5fa2e1d7834d46c2e7d691ba3375a",
+}
+
+func TestReviewedPinsStayAccepted(t *testing.T) {
+	for _, pin := range acceptedPins {
+		if _, ok := reviewedPins[pin]; !ok {
+			t.Errorf("pin %s is no longer reviewed: a deployment that names it writes nothing. Keep it until every deployment has moved off it", pin)
+		}
+	}
+	for _, pin := range slices.Sorted(maps.Keys(reviewedPins)) {
+		if !slices.Contains(acceptedPins, pin) {
+			t.Errorf("pin %s is reviewed but not in acceptedPins: add it, so that dropping it later fails", pin)
+		}
 	}
 }

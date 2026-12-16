@@ -107,6 +107,16 @@ the shape this release writes.
 The combined digest must equal a pin above. A digest that matches no pin is not
 a pin: the schema it describes needs review and a release that adds it.
 
+To learn the digest before a deployment serves it, render the deployment's
+Fleet CustomResourceDefinitions with its patches applied and run
+`(cd test/fleet/openapi && go run . -crds <file>)`. It builds the document from
+that file with no digest check on the input, so its output says what Fleet will
+serve, not that anyone reviewed it.
+
+`TestReviewedPinsStayAccepted` holds every pin as a literal, so changing or
+dropping one fails. A deployment whose configuration names a dropped pin writes
+nothing, so remove a pin only after every deployment has moved off it.
+
 To add a pin, vendor the Fleet manifest verbatim and update together: the
 `manifests` table in the publisher, the `pins` table in its test, the tables
-here, and `internal/fleet/project_schema.go`. A new pin is a separate review.
+here, `internal/fleet/project_schema.go`, and the list in its test. A new pin is a separate review.
