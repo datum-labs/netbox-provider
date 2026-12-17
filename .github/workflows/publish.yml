@@ -15,7 +15,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.0
+    uses: datum-cloud/actions/.github/workflows/publish-docker.yaml@v1.33.1
     with:
       image-name: netbox-provider
       registry-organization: datum-labs
@@ -32,7 +32,7 @@ jobs:
       id-token: write
       contents: read
       packages: write
-    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.33.0
+    uses: datum-cloud/actions/.github/workflows/publish-kustomize-bundle.yaml@v1.33.1
     with:
       bundle-name: ghcr.io/datum-labs/netbox-provider-kustomize
       bundle-path: config
