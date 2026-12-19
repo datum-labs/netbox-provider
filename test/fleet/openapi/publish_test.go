@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"go.miloapis.com/netbox-provider/internal/fleet"
+	kubeYaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"k8s.io/kube-openapi/pkg/spec3"
 )
@@ -72,6 +75,51 @@ func TestProjectSchemaDigests(t *testing.T) {
 	}
 	if _, _, _, err := fleet.ProjectSchemaDigests([]byte(`{"openapi":"3.0.0"}`)); err == nil {
 		t.Fatal("a document without the inventory routes has digests")
+	}
+}
+
+// A rendered file that already carries the Device patch digests as the pin
+// built from the manifest and that patch, and a Device change moves it.
+func TestRenderedSchemaDigests(t *testing.T) {
+	source := manifests["inventory-size"]
+	decoder := kubeYaml.NewYAMLOrJSONDecoder(bytes.NewReader(input(source[0], source[1])), 4096)
+	var rendered bytes.Buffer
+	for {
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(raw, []byte(`"name":"devices.fleet.datumapis.com"`)) {
+			patched, err := uuidCompletionPatch().Apply(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = patched
+		}
+		rendered.WriteString("---\n")
+		rendered.Write(raw)
+		rendered.WriteString("\n")
+	}
+	digest := func(manifest []byte) string {
+		t.Helper()
+		data, err := json.Marshal(buildSchema(manifest, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		combined, _, _, err := fleet.ProjectSchemaDigests(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return combined
+	}
+	if got := digest(rendered.Bytes()); got != fleet.InventorySizeUUIDCompletionProjectSchema {
+		t.Fatalf("rendered digest %s", got)
+	}
+	changed := bytes.Replace(rendered.Bytes(), []byte("identity is immutable except"), []byte("identity never changes except"), 1)
+	if bytes.Equal(changed, rendered.Bytes()) || digest(changed) == fleet.InventorySizeUUIDCompletionProjectSchema {
+		t.Fatal("a changed Device schema kept its digest")
 	}
 }
 
