@@ -108,7 +108,28 @@ func input(t *testing.T) plan.Input {
 		Snapshot:  snapshot(t),
 		Mapping:   mapping(t),
 		Existing:  plan.Existing{fleet.KindFacility: {facility("example-premises-a")}},
+		NewName:   sequence(),
 	}
+}
+
+// sequence mints IDs in a fixed order, so two plans of one input name their
+// records alike. Production names are random; see fleet.NewID.
+func sequence() func() string {
+	n := 0
+	return func() string {
+		n++
+		return testID(n)
+	}
+}
+
+// testID is the nth synthetic ID: a letter and nine Crockford base32 digits.
+func testID(n int) string {
+	out := []byte("a000000000")
+	for i := len(out) - 1; i > 0 && n > 0; i-- {
+		out[i] = fleet.IDAlphabet[n%32]
+		n /= 32
+	}
+	return string(out)
 }
 
 func key(typ, id string) plan.SourceKey { return plan.SourceKey{Source: system, Type: typ, ID: id} }
@@ -147,6 +168,19 @@ func hasCandidate(p *plan.Plan, kind, source string) bool {
 		}
 	}
 	return false
+}
+
+// labelled returns the name of the record of kind among objs that carries
+// k's labels.
+func labelled(t *testing.T, objs []unstructured.Unstructured, kind string, k plan.SourceKey) string {
+	t.Helper()
+	for i := range objs {
+		if got, ok := plan.KeyOf(&objs[i]); ok && got == k && objs[i].GetKind() == kind {
+			return objs[i].GetName()
+		}
+	}
+	t.Fatalf("no %s carries %s", kind, k)
+	return ""
 }
 
 func spec(c *plan.Candidate) map[string]any { return c.Object.Object["spec"].(map[string]any) }
@@ -271,32 +305,38 @@ func TestFixturePlan(t *testing.T) {
 	}
 }
 
-func TestNamesAndLabelsAreStable(t *testing.T) {
+func TestNamesAreRandomIDsAndLabelsRoundTrip(t *testing.T) {
 	k := key("dcim/devices", "1000")
 	if k.String() != "dcim/devices/1000" {
 		t.Fatalf("key %q", k.String())
 	}
-	// Golden value: changing the rule renames every record this controller
-	// has created, which would make them unrecognizable.
-	if name := plan.Name(k, fleet.KindDevice); name != "netbox-d6e24bd6be606a8873be3ef8" {
-		t.Fatalf("name rule changed: %s", name)
+	p := plan.Build(input(t))
+	names := map[string]bool{}
+	for _, c := range p.Candidates {
+		if !fleet.IsID(c.Name) {
+			t.Errorf("%s is not a Fleet inventory ID", c.Key())
+		}
+		if names[c.Name] {
+			t.Errorf("name %s is used twice", c.Name)
+		}
+		names[c.Name] = true
 	}
-	name := plan.Name(k, fleet.KindDevice)
-	if !regexp.MustCompile(`^netbox-[0-9a-f]{24}$`).MatchString(name) {
-		t.Fatalf("name %q", name)
+	// Every created record's name is minted, and every minted name is listed
+	// for reservation.
+	if len(p.Minted) != p.Count(plan.ActionCreate) || len(p.Minted) == 0 {
+		t.Fatalf("minted %d names for %d creates", len(p.Minted), p.Count(plan.ActionCreate))
 	}
-	for _, other := range []string{
-		plan.Name(k, fleet.KindDeviceClaim),
-		plan.Name(plan.SourceKey{Source: "another-netbox", Type: k.Type, ID: k.ID}, fleet.KindDevice),
-		plan.Name(key("dcim/racks", "1000"), fleet.KindDevice),
-		plan.Name(key("dcim/devices", "10001"), fleet.KindDevice),
-	} {
-		if other == name {
-			t.Fatalf("name collision %q", other)
+	for _, r := range p.Minted {
+		if c := candidate(t, p, r.Kind, r.Source); c.Name != r.Name {
+			t.Errorf("minted %+v, candidate %s", r, c.Key())
 		}
 	}
+	// The claim and the device of one NetBox device are distinct records.
+	if candidate(t, p, fleet.KindDevice, k.String()).Name == candidate(t, p, fleet.KindDeviceClaim, k.String()).Name {
+		t.Fatal("claim and device share a name")
+	}
 	// Labels round-trip, including the collection's slash.
-	obj := object(fleet.KindDevice, name, map[string]any{}, k.Labels())
+	obj := object(fleet.KindDevice, "k7m2x9q4ab", map[string]any{}, k.Labels())
 	if got, ok := plan.KeyOf(&obj); !ok || got != k {
 		t.Fatalf("KeyOf = %+v %v", got, ok)
 	}
@@ -305,12 +345,18 @@ func TestNamesAndLabelsAreStable(t *testing.T) {
 			t.Errorf("label %s=%q is not a valid label value", labelKey, value)
 		}
 	}
-	// Renaming the NetBox device renames nothing in Fleet.
-	in := input(t)
-	before := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000").Name
+	// Renaming the NetBox device renames nothing in Fleet: the record is found
+	// by its labels.
+	objs := previous(t)
+	before := labelled(t, objs, fleet.KindDevice, k)
+	in := withExisting(input(t), objs...)
 	in.Snapshot.Devices[0].Name = "renamed-in-netbox"
-	if after := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000").Name; after != before {
+	renamed := plan.Build(in)
+	if after := candidate(t, renamed, fleet.KindDevice, "dcim/devices/1000").Name; after != before {
 		t.Fatalf("rename changed the Fleet name: %s -> %s", before, after)
+	}
+	if len(renamed.Minted)+len(renamed.Provisional) != 0 {
+		t.Fatalf("a plan of recorded records minted %v %v", renamed.Minted, renamed.Provisional)
 	}
 }
 
@@ -401,16 +447,17 @@ func TestClaimOnlyDeviceGainsItsDeviceOnArrival(t *testing.T) {
 	planned := input(t)
 	d := device(planned, 1000)
 	d.Serial, d.Status = "", &netbox.Choice{Value: "planned"}
-	claim := *applied(candidate(t, plan.Build(planned), fleet.KindDeviceClaim, "dcim/devices/1000").Object.DeepCopy())
+	first := plan.Build(planned)
+	claim := *applied(candidate(t, first, fleet.KindDeviceClaim, "dcim/devices/1000").Object.DeepCopy())
 
 	// Unchanged while it waits.
-	if got := outcomes(plan.Build(withExisting(planned, claim)))["DeviceClaim dcim/devices/1000"]; got.action != plan.ActionUnchanged {
+	if got := outcomes(plan.Build(withExisting(reserved(planned, first), claim)))["DeviceClaim dcim/devices/1000"]; got.action != plan.ActionUnchanged {
 		t.Fatalf("waiting claim %+v", got)
 	}
 
 	// It arrives with a serial: the claim learns the serial and the Device is
 	// created against it. Fleet keeps only a claim's placement immutable.
-	arrived := plan.Build(withExisting(input(t), claim))
+	arrived := plan.Build(withExisting(reserved(input(t), first), claim))
 	updated := candidate(t, arrived, fleet.KindDeviceClaim, "dcim/devices/1000")
 	created := candidate(t, arrived, fleet.KindDevice, "dcim/devices/1000")
 	if updated.Action != plan.ActionUpdate || field(t, updated, "expectedSerial") != "SYNTH-CHASSIS-0001" ||
@@ -420,7 +467,7 @@ func TestClaimOnlyDeviceGainsItsDeviceOnArrival(t *testing.T) {
 
 	// It is installed and still has no serial: an unidentified Device, as
 	// before, against the unchanged claim.
-	in := withExisting(input(t), claim)
+	in := withExisting(reserved(input(t), first), claim)
 	device(in, 1000).Serial = ""
 	installed := plan.Build(in)
 	if got := outcomes(installed)["DeviceClaim dcim/devices/1000"]; got.action != plan.ActionUnchanged {
@@ -542,6 +589,14 @@ func applied(obj *unstructured.Unstructured) *unstructured.Unstructured {
 	return obj
 }
 
+// reserved adds the names p minted to in's reservations, as the controller
+// records them before writing, so records p planned but did not write keep
+// their names.
+func reserved(in plan.Input, p *plan.Plan) plan.Input {
+	in.Reserved = plan.MergeReservations(in.Reserved, append(append([]plan.Reservation{}, p.Minted...), p.Provisional...))
+	return in
+}
+
 func withExisting(in plan.Input, objs ...unstructured.Unstructured) plan.Input {
 	for _, obj := range objs {
 		in.Existing[obj.GetKind()] = append(in.Existing[obj.GetKind()], obj)
@@ -595,13 +650,35 @@ func TestSameNameWithoutOurLabelsIsNeverAdopted(t *testing.T) {
 		objs[i].SetLabels(nil) // identical spec, but not written by this controller
 	}
 	p := plan.Build(withExisting(input(t), objs...))
-	if p.Count(plan.ActionUnchanged) != 0 {
+	if p.Count(plan.ActionUnchanged)+p.Count(plan.ActionUpdate) != 0 {
 		t.Fatalf("adopted records without labels: %v", outcomes(p))
 	}
+	// Without labels the records are not this controller's, so the rack is
+	// planned under a name of its own, never theirs.
 	rack := candidate(t, p, fleet.KindRack, "dcim/racks/100")
-	if rack.Action != plan.ActionQuarantined || rack.Reason != plan.ReasonNameConflict {
+	for _, obj := range objs {
+		if obj.GetKind() == fleet.KindRack && obj.GetName() == rack.Name {
+			t.Fatalf("rack planned under the unlabelled record's name %s", rack.Name)
+		}
+	}
+	if rack.Action != plan.ActionCreate {
 		t.Fatalf("rack %+v", rack)
 	}
+	// A name reserved for the rack that another writer took is a conflict.
+	in := withExisting(input(t), objs...)
+	in.Reserved = []plan.Reservation{{Kind: fleet.KindRack, Source: "dcim/racks/100", Name: labelledName(objs, fleet.KindRack)}}
+	if rack := candidate(t, plan.Build(in), fleet.KindRack, "dcim/racks/100"); rack.Action != plan.ActionQuarantined || rack.Reason != plan.ReasonNameConflict {
+		t.Fatalf("rack %+v", rack)
+	}
+}
+
+func labelledName(objs []unstructured.Unstructured, kind string) string {
+	for _, obj := range objs {
+		if obj.GetKind() == kind {
+			return obj.GetName()
+		}
+	}
+	return ""
 }
 
 func TestOwnedFieldChangeIsUpdated(t *testing.T) {
@@ -691,8 +768,11 @@ func TestImmutableChangesAreQuarantined(t *testing.T) {
 }
 
 func TestExistingNameFromAnotherWriterIsQuarantined(t *testing.T) {
+	// Another writer created a record under the name reserved for the rack
+	// before this controller's create landed.
 	in := input(t)
-	rackName := candidate(t, plan.Build(in), fleet.KindRack, "dcim/racks/100").Name
+	rackName := "k7m2x9q4ab"
+	in.Reserved = []plan.Reservation{{Kind: fleet.KindRack, Source: "dcim/racks/100", Name: rackName}}
 	flux := object(fleet.KindRack, rackName, map[string]any{
 		"displayName": "Example Rack 01", "facilityRef": map[string]any{"name": "example-premises-a"},
 	}, map[string]string{"kustomize.toolkit.fluxcd.io/name": "example-inventory"})
@@ -712,17 +792,25 @@ func TestExistingNameFromAnotherWriterIsQuarantined(t *testing.T) {
 	}
 }
 
-func TestSourceLabelledUnderAnotherNameIsNotDuplicated(t *testing.T) {
-	earlier := object(fleet.KindDevice, "netbox-renamed-earlier", map[string]any{
-		"claimRef": map[string]any{"name": "earlier-claim"},
-		"identity": map[string]any{"model": "Example 1U Server", "serial": "OTHER-SERIAL"},
-	}, key("dcim/devices", "1000").Labels())
-	got := outcomes(plan.Build(withExisting(input(t), earlier)))
-	if got["Device dcim/devices/1000"].reason != plan.ReasonSourceAlreadyRecorded {
-		t.Fatalf("device %+v", got["Device dcim/devices/1000"])
+func TestSourceLabelledTwiceIsNotDuplicated(t *testing.T) {
+	record := func(name string) unstructured.Unstructured {
+		return *applied(new(object(fleet.KindDevice, name, map[string]any{
+			"claimRef": map[string]any{"name": "earlier-claim"},
+			"identity": map[string]any{"model": "Example 1U Server", "serial": "OTHER-SERIAL"},
+		}, key("dcim/devices", "1000").Labels())))
 	}
-	if got["DeviceClaim dcim/devices/1000"].reason != plan.ReasonDependencyBlocked {
-		t.Fatalf("claim %+v", got["DeviceClaim dcim/devices/1000"])
+	p := plan.Build(withExisting(input(t), record("q2w3e4r5t6"), record("k7m2x9q4ab")))
+	device := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
+	if device.Reason != plan.ReasonSourceAlreadyRecorded || !strings.Contains(device.Message, "k7m2x9q4ab, q2w3e4r5t6") {
+		t.Fatalf("device %+v", device)
+	}
+	if got := outcomes(p)["DeviceClaim dcim/devices/1000"]; got.reason != plan.ReasonDependencyBlocked {
+		t.Fatalf("claim %+v", got)
+	}
+	for _, r := range append(p.Minted, p.Provisional...) {
+		if r.Kind == fleet.KindDevice && r.Source == "dcim/devices/1000" {
+			t.Fatalf("minted a third name %+v", r)
+		}
 	}
 }
 

@@ -18,25 +18,26 @@ func TestBMCEndpointChangeIsPlanned(t *testing.T) {
 		}
 	}
 	in := input(t)
-	written := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
+	first := plan.Build(in)
+	written := candidate(t, first, fleet.KindDevice, "dcim/devices/1000")
 	if written.BMCChange != nil {
 		t.Fatalf("a first write is a change: %+v", written.BMCChange)
 	}
 	existing := *appliedWhole(written.Object.DeepCopy())
 
-	in = withExisting(input(t), existing)
+	in = withExisting(reserved(input(t), first), existing)
 	if c := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000"); c.BMCChange != nil {
 		t.Errorf("an unchanged endpoint is a change: %s %+v", c.Action, c.BMCChange)
 	}
 
-	in = withExisting(input(t), existing)
+	in = withExisting(reserved(input(t), first), existing)
 	setAddress(in, "192.0.2.20/24")
 	c := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
 	if c.Action != plan.ActionUpdate || c.BMCChange == nil || *c.BMCChange != (plan.EndpointChange{From: "https://192.0.2.10:443", To: "https://192.0.2.20:443"}) {
 		t.Errorf("action %s change %+v", c.Action, c.BMCChange)
 	}
 
-	in = withExisting(input(t), existing)
+	in = withExisting(reserved(input(t), first), existing)
 	device(in, 1000).OOBIP = nil
 	c = candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
 	if c.Action != plan.ActionUpdate || c.BMCChange == nil || *c.BMCChange != (plan.EndpointChange{From: "https://192.0.2.10:443"}) {

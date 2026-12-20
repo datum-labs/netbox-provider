@@ -194,17 +194,17 @@ func TestOtherManufacturersKeepEveryInterface(t *testing.T) {
 }
 
 func TestLaneComponentsMoveToTheirPortOnTheNextReconcile(t *testing.T) {
-	name := func(typ, id, kind string) string { return kind + "/" + plan.Name(key(typ, id), kind) }
-	deviceKey := name(plan.TypeDevice, "1009", fleet.KindDevice)
-	cables := map[string]string{}
-	for _, id := range []string{"5100", "5101", "5102", "5103", "5104", "5105"} {
-		cables[id] = name(plan.TypeCable, id, fleet.KindCable)
-	}
 	// What the importer wrote before lanes were recognized.
 	state := fleetState{}
 	old := breakoutInput(t, "example-switch-vendor")
 	old.Snapshot.ObservedAt = observedAt.Add(-time.Hour)
 	state.applyPlan(t, plan.Build(state.existing(old)))
+	name := func(typ, id, kind string) string { return kind + "/" + state.name(t, kind, key(typ, id)) }
+	deviceKey := name(plan.TypeDevice, "1009", fleet.KindDevice)
+	cables := map[string]string{}
+	for _, id := range []string{"5100", "5101", "5102", "5103", "5104", "5105"} {
+		cables[id] = name(plan.TypeCable, id, fleet.KindCable)
+	}
 
 	p := plan.Build(state.existing(breakoutInput(t, "arista")))
 	var updated []string
@@ -241,7 +241,7 @@ func TestLaneComponentsMoveToTheirPortOnTheNextReconcile(t *testing.T) {
 	if sw.Interim == nil || !equalJSON(ids(sw.Interim), interim) {
 		t.Fatalf("interim %v", sw.Interim)
 	}
-	if want := []string{cables["5101"], cables["5102"]}; !equalJSON(sw.Holders, want) {
+	if want := slices.Sorted(slices.Values([]string{cables["5101"], cables["5102"]})); !equalJSON(sw.Holders, want) {
 		t.Errorf("holders %v, want %v", sw.Holders, want)
 	}
 

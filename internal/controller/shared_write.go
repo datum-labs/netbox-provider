@@ -59,7 +59,12 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 		return hold("shared source or mapping changed; requalify inputs")
 	}
 	input := obs.input
+	// Names reserved earlier are reused until their records are observed;
+	// the names this plan mints are reserved by the Applying status write
+	// below, before any Fleet write.
+	input.NewName, input.ReservationLimit = r.NewName, maxReservedNames
 	result := plan.Build(input)
+	source.Status.ReservedNames = reservedNames(plan.MergeReservations(input.Reserved, result.Minted))
 	r.summarize(source, result)
 	source.Status.LastObservation = &api.ObservationSummary{SnapshotDigest: input.Snapshot.Digest(), ObservedAt: metav1.NewTime(input.Snapshot.ObservedAt), MappingRevision: pins.Revision, Counts: input.Snapshot.Counts()}
 	for _, kind := range []string{ConditionConfigurationResolved, ConditionSourceObserved, ConditionFleetObserved} {
@@ -110,7 +115,19 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 		if err != nil || !guard() || verified.input.Snapshot.Digest() != input.Snapshot.Digest() {
 			return hold("post-apply observation unavailable or changed")
 		}
+		// The verification plan names every record as the first did: by the
+		// records just written, or by the names reserved or previewed. It
+		// mints nothing; a record it would name afresh is not verified.
+		verified.input.Reserved = plan.MergeReservations(reservations(source.Status.ReservedNames), result.Provisional)
+		minted := false
+		verified.input.NewName = func() string {
+			minted = true
+			return ""
+		}
 		fresh := plan.Build(verified.input)
+		if minted || len(fresh.Minted)+len(fresh.Provisional) > 0 {
+			return hold("post-apply plan named a record afresh")
+		}
 		unchanged := map[string]string{}
 		for _, candidate := range fresh.Candidates {
 			if candidate.Action == plan.ActionUnchanged {
@@ -132,6 +149,7 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 		return hold("shared authority changed during verification")
 	}
 	r.reportCableReferences(source, result, input.Existing, nil, 0, set)
+	source.Status.ReservedNames = reservedNames(plan.Unobserved(reservations(source.Status.ReservedNames), input.System, input.Existing))
 	set(ConditionApplied, metav1.ConditionTrue, ReasonApplied, "no outstanding writes in verified shared plan")
 	if result.Count(plan.ActionQuarantined)+result.Count(plan.ActionUnresolved) > 0 {
 		set(ConditionReady, metav1.ConditionFalse, ReasonReviewRequired, "shared plan contains held records")

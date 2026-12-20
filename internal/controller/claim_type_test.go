@@ -116,10 +116,10 @@ func claims(h *harness) map[string]unstructured.Unstructured {
 
 var _ = Describe("DeviceClaim hardware model", func() {
 	typeName := func(id string) string {
-		return plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDeviceType, ID: id}, fleet.KindDeviceType)
+		return testName(fleet.KindDeviceType, plan.SourceKey{Source: testSystem, Type: plan.TypeDeviceType, ID: id})
 	}
 	claimName := func(id string) string {
-		return plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: id}, fleet.KindDeviceClaim)
+		return testName(fleet.KindDeviceClaim, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: id})
 	}
 
 	It("names the DeviceType its Device names, and is applied after that DeviceType", func() {
@@ -242,7 +242,7 @@ var _ = Describe("DeviceClaim hardware model", func() {
 		Expect(err).NotTo(HaveOccurred())
 		existing, err := h.r.observeFleet(ctx, h.namespace)
 		Expect(err).NotTo(HaveOccurred())
-		seed := plan.Build(plan.Input{System: testSystem, Namespace: h.namespace, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing})
+		seed := plan.Build(plan.Input{System: testSystem, Namespace: h.namespace, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing, Reserved: seeded(testSystem)})
 		writeLegacyRecords(seed)
 		before := claims(h)
 		// Site 2's device is placed in the site; site 1's needs a rack.

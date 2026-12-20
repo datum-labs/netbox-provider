@@ -274,6 +274,18 @@ func (s fleetState) existing(in plan.Input) plan.Input {
 	return in
 }
 
+// name returns the name of the record of kind carrying k's labels.
+func (s fleetState) name(t *testing.T, kind string, k plan.SourceKey) string {
+	t.Helper()
+	for _, obj := range s {
+		if got, ok := plan.KeyOf(&obj); ok && got == k && obj.GetKind() == kind {
+			return obj.GetName()
+		}
+	}
+	t.Fatalf("no %s carries %s", kind, k)
+	return ""
+}
+
 func sortedStateKeys(s fleetState) []string {
 	keys := make([]string, 0, len(s))
 	for k := range s {
@@ -354,9 +366,6 @@ func (s fleetState) applyPlan(t *testing.T, p *plan.Plan) map[string]int {
 }
 
 func TestTemplateChangesMoveComponentIDsInOneDeviceUpdate(t *testing.T) {
-	deviceKey := fleet.KindDevice + "/" + plan.Name(key(plan.TypeDevice, "1000"), fleet.KindDevice)
-	cableKey := fleet.KindCable + "/" + plan.Name(key(plan.TypeCable, "5000"), fleet.KindCable)
-	typeKey := fleet.KindDeviceType + "/" + plan.Name(key(plan.TypeDeviceType, "500"), fleet.KindDeviceType)
 	renameTemplate := func(name string) func(plan.Input) {
 		return func(in plan.Input) {
 			for i := range in.Snapshot.Templates[netbox.CollectionInterfaceTemplates] {
@@ -385,8 +394,8 @@ func TestTemplateChangesMoveComponentIDsInOneDeviceUpdate(t *testing.T) {
 	// A template change also updates the DeviceType; a component rename
 	// changes only the Device and its Cable. The staged Device is applied
 	// twice: its interim, then as planned.
-	templateEdit := map[string]int{deviceKey: 2, cableKey: 1, typeKey: 1}
-	componentEdit := map[string]int{deviceKey: 2, cableKey: 1}
+	templateEdit := map[string]int{"device": 2, "cable": 1, "type": 1}
+	componentEdit := map[string]int{"device": 2, "cable": 1}
 	type step struct {
 		name string
 		// change is the NetBox state of this step, from the fixture.
@@ -417,7 +426,15 @@ func TestTemplateChangesMoveComponentIDsInOneDeviceUpdate(t *testing.T) {
 			// Start from the fixture fully applied with template IDs.
 			state := fleetState{}
 			state.applyPlan(t, plan.Build(input(t)))
+			deviceKey := fleet.KindDevice + "/" + state.name(t, fleet.KindDevice, key(plan.TypeDevice, "1000"))
+			cableKey := fleet.KindCable + "/" + state.name(t, fleet.KindCable, key(plan.TypeCable, "5000"))
+			typeKey := fleet.KindDeviceType + "/" + state.name(t, fleet.KindDeviceType, key(plan.TypeDeviceType, "500"))
 			for i, step := range steps {
+				named := map[string]int{}
+				for record, n := range step.writes {
+					named[map[string]string{"device": deviceKey, "cable": cableKey, "type": typeKey}[record]] = n
+				}
+				step.writes = named
 				build := func() *plan.Plan {
 					in := input(t)
 					in.Snapshot.ObservedAt = observedAt.Add(time.Duration(i+1) * time.Hour)

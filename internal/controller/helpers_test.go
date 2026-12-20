@@ -4,12 +4,15 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"go.miloapis.com/netbox-provider/internal/plan"
 	"k8s.io/apimachinery/pkg/runtime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -210,6 +213,8 @@ type harness struct {
 	r         *NetBoxSourceReconciler
 	// api records the requests of the manager startManager runs.
 	api *apiLog
+	// noSeed leaves the names specs ask testName for unreserved.
+	noSeed bool
 }
 
 // newHarness creates a namespace with the mapped Facility, the fixture
@@ -235,6 +240,7 @@ func newHarness() *harness {
 func (h *harness) withSourceAndToken(mode netboxv1alpha1.SourceMode) *harness {
 	Expect(k8sClient.Create(ctx, tokenSecret(h.namespace, "token", testToken))).To(Succeed())
 	Expect(k8sClient.Create(ctx, newSource(h.namespace, h.server.RootURL(), mode))).To(Succeed())
+	h.seedNames()
 	return h
 }
 
@@ -310,6 +316,7 @@ func (h *harness) startManager(secretResync ...time.Duration) ctrl.Manager {
 		ClaimSchema: h.r.ClaimSchema,
 	}
 	Expect(r.SetupWithManager(mgr)).To(Succeed())
+	h.seedNames()
 	mgrCtx, stop := context.WithCancel(ctx)
 	DeferCleanup(stop)
 	go func() {
@@ -319,7 +326,81 @@ func (h *harness) startManager(secretResync ...time.Duration) ctrl.Manager {
 	return mgr
 }
 
+// testNames holds the names specs asked testName for, by Kind/qualified
+// source key.
+var testNames sync.Map
+
+// testName is the name a spec expects a record to have. Record names are
+// random, so the harness reserves this name in the source's status before
+// each reconcile (see seedNames), as if an earlier reconcile had minted it;
+// the reconciler then uses it as it would any reservation. It is a synthetic
+// Fleet ID derived from the key, for tests only.
+func testName(kind string, key plan.SourceKey) string {
+	sum := sha256.Sum256([]byte(kind + "\n" + key.Source + "\n" + key.String()))
+	out := make([]byte, fleet.IDLength)
+	out[0] = fleet.IDAlphabet[10+int(sum[0])%22]
+	for i := 1; i < len(out); i++ {
+		out[i] = fleet.IDAlphabet[int(sum[i])%32]
+	}
+	testNames.Store(kind+"/"+key.Source+"/"+key.String(), plan.Reservation{Kind: kind, Source: key.String(), Name: string(out)})
+	return string(out)
+}
+
+// The fixture's records are named by testName from the start, so a spec may
+// ask for a fixture record's name at any point.
+var _ = func() bool {
+	data, err := netboxtest.LoadFixture()
+	if err != nil {
+		panic(err)
+	}
+	kinds := map[string][]string{
+		plan.TypeRack: {fleet.KindRack}, plan.TypeDevice: {fleet.KindDeviceClaim, fleet.KindDevice},
+		plan.TypePowerFeed: {fleet.KindPowerFeed}, plan.TypeCable: {fleet.KindCable},
+		plan.TypeManufacturer: {fleet.KindManufacturer}, plan.TypeDeviceType: {fleet.KindDeviceType},
+	}
+	for collection, kinds := range kinds {
+		for _, record := range data[collection] {
+			for _, kind := range kinds {
+				testName(kind, plan.SourceKey{Source: testSystem, Type: collection, ID: strconv.FormatInt(int64(record["id"].(float64)), 10)})
+			}
+		}
+	}
+	return true
+}()
+
+// seedNames reserves every name specs asked testName for in the source's
+// status, keeping reservations the reconciler made. Specs that test minting
+// set h.noSeed.
+func (h *harness) seedNames() {
+	if h.noSeed {
+		return
+	}
+	var s netboxv1alpha1.NetBoxSource
+	if k8sClient.Get(ctx, types.NamespacedName{Namespace: h.namespace, Name: "example"}, &s) != nil {
+		return
+	}
+	merged := reservedNames(plan.MergeReservations(reservations(s.Status.ReservedNames), seeded(s.Spec.SourceID)))
+	if slices.Equal(merged, s.Status.ReservedNames) {
+		return
+	}
+	s.Status.ReservedNames = merged
+	Expect(k8sClient.Status().Update(ctx, &s)).To(Succeed())
+}
+
+// seeded returns the names specs asked testName for, for one source.
+func seeded(system string) []plan.Reservation {
+	var out []plan.Reservation
+	testNames.Range(func(key, value any) bool {
+		if r := value.(plan.Reservation); key.(string) == r.Kind+"/"+system+"/"+r.Source {
+			out = append(out, r)
+		}
+		return true
+	})
+	return out
+}
+
 func (h *harness) reconcile() (reconcile.Result, error) {
+	h.seedNames()
 	return h.r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: h.namespace, Name: "example"}})
 }
 
@@ -334,6 +415,17 @@ func (h *harness) list(kind string) []unstructured.Unstructured {
 	list.SetGroupVersionKind(fleet.ListGVK(kind))
 	Expect(k8sClient.List(ctx, list, client.InNamespace(h.namespace))).To(Succeed())
 	return list.Items
+}
+
+// named returns the name of the Fleet record of kind carrying key's labels,
+// or "" when there is none.
+func (h *harness) named(kind string, key plan.SourceKey) string {
+	for _, obj := range h.list(kind) {
+		if got, ok := plan.KeyOf(&obj); ok && got == key {
+			return obj.GetName()
+		}
+	}
+	return ""
 }
 
 func condition(s *netboxv1alpha1.NetBoxSource, conditionType string) metav1.Condition {

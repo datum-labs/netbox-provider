@@ -782,6 +782,44 @@ spec:
               recordsTruncated:
                 description: RecordsTruncated is true when Records omits entries.
                 type: boolean
+              reservedNames:
+                description: |-
+                  ReservedNames lists the Fleet record names this controller chose for
+                  source records whose record it has not yet observed in Fleet. Fleet
+                  record names are random IDs, so a name is reserved here, in the status
+                  write that precedes any Fleet write, and reused until a record of that
+                  kind with that name and this source's labels is observed. A create whose
+                  response was lost is retried under the same name, never duplicated. An
+                  entry is never dropped because its record is absent. Sorted by kind,
+                  source and name; at most one entry per kind and source record.
+                items:
+                  description: |-
+                    ReservedName is a Fleet record name reserved for one source record and
+                    kind.
+                  properties:
+                    kind:
+                      description: Kind is the Fleet kind.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    name:
+                      description: Name is the Fleet record name.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    source:
+                      description: Source is the source record key, such as dcim/devices/12.
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  - source
+                  type: object
+                maxItems: 2000
+                type: array
+                x-kubernetes-list-type: atomic
               undeliveredCableReferences:
                 description: |-
                   UndeliveredCableReferences counts the Cable endpoints in Fleet that name

@@ -19,7 +19,7 @@ import (
 )
 
 var _ = Describe("expected MACs", func() {
-	deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
+	deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
 	interfaces := func(h *harness) []any {
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(fleet.GVK(fleet.KindDevice))

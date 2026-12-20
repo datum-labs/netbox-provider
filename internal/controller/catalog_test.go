@@ -19,8 +19,8 @@ import (
 )
 
 var _ = Describe("hardware catalog", func() {
-	deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
-	typeName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDeviceType, ID: "500"}, fleet.KindDeviceType)
+	deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
+	typeName := testName(fleet.KindDeviceType, plan.SourceKey{Source: testSystem, Type: plan.TypeDeviceType, ID: "500"})
 	device := func(h *harness) *unstructured.Unstructured {
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(fleet.GVK(fleet.KindDevice))

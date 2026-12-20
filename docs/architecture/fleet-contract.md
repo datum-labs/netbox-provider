@@ -97,11 +97,14 @@ the well-known `kubernetes.io/display-name` key:
 | `netbox.miloapis.com/snapshot-digest` | annotation | sha256 of the NetBox read the record came from |
 | `netbox.miloapis.com/mapping-revision` | annotation | The NetBoxMapping revision |
 | `netbox.miloapis.com/observed-at` | annotation | When that read started |
-| `kubernetes.io/display-name` | annotation | The NetBox name, for tools that show this Kubernetes annotation rather than `spec.displayName` |
+| `kubernetes.io/display-name` | annotation | The NetBox name, for tools that show this Kubernetes annotation rather than `spec.displayName`. Not on a Device |
 
-The display name is the NetBox object's name: a rack's, device's or power
-feed's name, a device type's model or a manufacturer's name. An unnamed device
-is named by its manufacturer, model and NetBox ID, the way NetBox shows it. A
+The display name is the NetBox object's name: a rack's or power feed's name, a
+device's name on its DeviceClaim, a device type's model or a manufacturer's
+name. A Device carries no display name, neither this annotation nor
+`spec.displayName`: Fleet shows a Device by its identity and placement. An
+unnamed device's claim is named by its manufacturer, model and NetBox ID, the
+way NetBox shows it. A
 cable carries its NetBox label, or else `<device>:<port> ↔ <device>:<port>`
 from its ends, with a power feed's name for a feed end. Control characters
 become spaces, and a name longer than 253 bytes is cut on a character boundary
@@ -116,10 +119,13 @@ by this controller: it is never adopted, and it is quarantined if it
 conflicts. Duplicate detection also compares Fleet's own identity fields:
 serial, system UUID, asset tag and provider host ID.
 
-Names follow this controller's own rule, not a Fleet convention: `netbox-`
-followed by the first 24 hex digits of the sha256 of
-`netbox-provider-name/v1`, sourceID, collection, ID and Fleet kind, joined by
-newlines. See `internal/plan/correlation.go`.
+Names follow Fleet's convention for inventory records: a random ten-character
+ID of lowercase Crockford base32 starting with a letter, such as
+`k7m2x9q4ab`. A name carries nothing about NetBox. The record is found again
+only by its labels, so a record keeps its name, including one named before
+names were random. A new name is reserved in the NetBoxSource's status before
+the record is created, so a create whose outcome is unknown is retried under
+the same name. See [Record names](design.md#record-names).
 
 ## The importer role
 

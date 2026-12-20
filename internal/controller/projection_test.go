@@ -252,7 +252,7 @@ var _ = Describe("qualified physical projection", func() {
 		startReviewedProjectionEnvironment()
 		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2)
 		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
-		name := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "102"}, fleet.KindRack)
+		name := testName(fleet.KindRack, plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "102"})
 		h.server.Add(netbox.CollectionRacks, map[string]any{"id": float64(102), "name": "Example new rack", "site": map[string]any{"id": 2}, "location": nil})
 		operator := func() *unstructured.Unstructured {
 			rack := fleetObject(fleet.KindRack, h.namespace, name, map[string]any{"displayName": "Example new rack", "facilityRef": map[string]any{"name": testFacility}})
@@ -377,7 +377,7 @@ var _ = Describe("qualified physical projection", func() {
 		get := func(kind string) (*unstructured.Unstructured, error) {
 			obj := &unstructured.Unstructured{}
 			obj.SetGroupVersionKind(fleet.GVK(kind))
-			return obj, k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: plan.Name(key, kind)}, obj)
+			return obj, k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: testName(kind, key)}, obj)
 		}
 		writes := len(h.recorder.Applies())
 		_, err := h.reconcile()
@@ -387,7 +387,7 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(source.Status.Records).To(ContainElement(SatisfyAll(HaveField("Source", "dcim/devices/1008"), HaveField("Target", ""),
 			HaveField("State", api.RecordStateExcluded), HaveField("Reason", plan.ReasonAwaitingIdentity))))
 		// A create is two applies of one record: the create, then its confirmation.
-		planned := fleet.KindDeviceClaim + "/" + plan.Name(key, fleet.KindDeviceClaim)
+		planned := fleet.KindDeviceClaim + "/" + testName(fleet.KindDeviceClaim, key)
 		Expect(h.recorder.Applies()[writes:]).To(Equal([]string{planned, planned}), "a planned slot writes its claim and nothing else")
 		claim, err := get(fleet.KindDeviceClaim)
 		Expect(err).NotTo(HaveOccurred())
@@ -587,7 +587,7 @@ var _ = Describe("qualified physical projection", func() {
 		// Observe with every site and the new revision, then re-pin.
 		pins = h.r.SharedWrite.ObservePins
 		name := func(sourceType, id, kind string) string {
-			return kind + "/" + plan.Name(plan.SourceKey{Source: testSystem, Type: sourceType, ID: id}, kind)
+			return kind + "/" + testName(kind, plan.SourceKey{Source: testSystem, Type: sourceType, ID: id})
 		}
 		created := []string{name(plan.TypeRack, "103", fleet.KindRack), name(plan.TypeDeviceType, "503", fleet.KindDeviceType)}
 		for _, id := range []string{"1013", "1014", "1015"} {

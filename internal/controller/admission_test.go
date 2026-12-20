@@ -293,7 +293,7 @@ func fixturePlan(h *harness) *plan.Plan {
 	Expect(err).NotTo(HaveOccurred())
 	return plan.Build(plan.Input{
 		System: testSystem, Namespace: h.namespace, Snapshot: snapshot, Mapping: fixtureMapping(h.namespace).Spec,
-		Existing: existing,
+		Existing: existing, Reserved: seeded(testSystem),
 	})
 }
 

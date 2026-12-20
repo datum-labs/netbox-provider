@@ -106,6 +106,9 @@ type Candidate struct {
 	// Holders are the Kind/name keys of the Cable Updates Object waits for.
 	Holders   []string
 	BMCChange *EndpointChange
+	// label is the record's NetBox name for messages and Cable display names,
+	// also for a Device, which carries no display name of its own.
+	label string
 }
 
 type EndpointChange struct {
@@ -143,6 +146,16 @@ type Input struct {
 	// adopted, such as a release this controller has yet to complete. A held
 	// candidate is Quarantined/NameConflict with that message.
 	Held map[string]string
+	// Reserved are the names reserved earlier for records not yet observed,
+	// from NetBoxSource status. A record without an existing record carrying
+	// its labels takes its reserved name before a new one is minted.
+	Reserved []Reservation
+	// NewName mints a new record name; nil uses fleet.NewID. Build is
+	// deterministic given NewName.
+	NewName func() string
+	// ReservationLimit, when positive, bounds Reserved plus the names this
+	// plan mints for creates. A create beyond it is deferred.
+	ReservationLimit int
 }
 
 // Plan is the result of Build.
@@ -152,6 +165,13 @@ type Plan struct {
 	// Retained lists existing records from this source that the snapshot
 	// no longer contains. They are retained, never deleted.
 	Retained []Record
+	// Minted lists the names this plan minted for the records it creates. They
+	// must be reserved, in the same status write, before any Fleet write.
+	Minted []Reservation
+	// Provisional lists the names minted for candidates this plan does not
+	// create. They are not reserved, and a later plan may name the record
+	// otherwise.
+	Provisional []Reservation
 }
 
 // Count returns the number of candidates with an action.
@@ -203,6 +223,15 @@ type builder struct {
 	brokenOut map[string]bool
 	premises  map[netboxv1alpha1.PremisesSourceType]map[int64]string
 	sourceAt  string
+	// labelled maps Kind/qualified source key to the existing records of the
+	// kind carrying it, sorted; reserved maps Kind/source key to its reserved
+	// name; used holds every Kind/name taken; names memoizes resolutions; and
+	// mintedFor holds the reservation of each Kind/name minted here.
+	labelled  map[string][]string
+	reserved  map[string]string
+	used      map[string]bool
+	names     map[string]resolution
+	mintedFor map[string]Reservation
 }
 
 // Build computes the plan. It never mutates its input.
@@ -224,7 +253,13 @@ func Build(in Input) *Plan {
 		rebound:          map[*Candidate]bool{},
 		premises:         map[netboxv1alpha1.PremisesSourceType]map[int64]string{},
 		sourceAt:         in.Snapshot.ObservedAt.UTC().Format(time.RFC3339),
+		labelled:         map[string][]string{},
+		reserved:         map[string]string{},
+		used:             map[string]bool{},
+		names:            map[string]resolution{},
+		mintedFor:        map[string]Reservation{},
 	}
+	b.indexNames()
 	for i := range in.Existing[fleet.KindFacility] {
 		f := &in.Existing[fleet.KindFacility][i]
 		b.facilities[f.GetName()] = f
@@ -283,11 +318,13 @@ func Build(in Input) *Plan {
 		}
 	}
 	b.collisions()
+	b.limitMinted()
 	b.propagate()
 	b.interims()
 	b.propagate()
 	b.unwaited()
 	b.retained()
+	b.splitMinted()
 	return b.plan
 }
 
@@ -342,14 +379,19 @@ func (b *builder) ref(typ string, id int64) SourceKey {
 	return SourceKey{Source: b.in.System, Type: typ, ID: strconv.FormatInt(id, 10)}
 }
 
+// add plans a record. A Device carries no display name: Fleet names a Device
+// only by its random ID and shows its identity and placement instead. Every
+// other kind carries the NetBox name as its display name annotation.
 func (b *builder) add(kind, source, display string, spec any, ref SourceKey, deps ...string) *Candidate {
-	name := Name(ref, kind)
+	resolved := b.name(kind, ref)
+	name := resolved.name
 	annotations := map[string]string{
 		AnnotationSnapshotDigest:  b.in.Snapshot.Digest(),
 		AnnotationMappingRevision: b.in.Mapping.Revision,
 		AnnotationObservedAt:      b.sourceAt,
 	}
-	if display = displayAnnotation(display); display != "" {
+	display = displayAnnotation(display)
+	if display != "" && kind != fleet.KindDevice {
 		annotations[AnnotationDisplayName] = display
 	}
 	obj, err := fleet.NewObject(kind, b.in.Namespace, name, ref.Labels(), annotations, spec)
@@ -357,9 +399,14 @@ func (b *builder) add(kind, source, display string, spec any, ref SourceKey, dep
 		annotations[AnnotationAppliedDigest] = AppliedDigest(obj)
 		obj.SetAnnotations(annotations)
 	}
-	c := &Candidate{Kind: kind, Name: name, Source: source, Object: obj, Action: ActionCreate, Reason: ReasonNew, DependsOn: deps}
-	if err != nil {
+	c := &Candidate{Kind: kind, Name: name, Source: source, Object: obj, Action: ActionCreate, Reason: ReasonNew, DependsOn: deps, label: display}
+	switch {
+	case resolved.fail:
+		c.Action, c.Reason, c.Message = ActionUnresolved, resolved.reason, resolved.message
+	case err != nil:
 		c.Action, c.Reason, c.Message = ActionUnresolved, ReasonFieldTooLong, "record cannot be encoded"
+	case resolved.quarantine:
+		c.Action, c.Reason, c.Message = ActionQuarantined, resolved.reason, resolved.message
 	}
 	b.plan.Candidates = append(b.plan.Candidates, c)
 	b.byKey[c.Key()] = c
@@ -387,7 +434,7 @@ func (b *builder) racks() {
 		}
 		ref := b.ref(TypeRack, rack.ID)
 		spec := fleet.RackSpec{
-			DisplayName: displayName(rack.Name, Name(ref, fleet.KindRack)),
+			DisplayName: displayName(rack.Name, b.name(fleet.KindRack, ref).name),
 			FacilityRef: fleet.LocalReference{Name: facility},
 		}
 		if rack.UHeight != nil && float64(*rack.UHeight) == float64(int32(*rack.UHeight)) && *rack.UHeight >= 1 && *rack.UHeight <= 100 {
@@ -513,10 +560,9 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	}
 
 	ref := b.ref(TypeDevice, device.ID)
-	claimName := Name(ref, fleet.KindDeviceClaim)
+	claimName := b.name(fleet.KindDeviceClaim, ref).name
 	identity := fleet.DeviceIdentity{Manufacturer: manufacturer, Model: dt.Model}
 	spec := fleet.DeviceSpec{
-		DisplayName:       displayName(device.Name, ""),
 		AssetTag:          device.AssetTag,
 		TopologyAuthority: "Cable",
 		ClaimRef:          fleet.LocalReference{Name: claimName},
@@ -547,7 +593,7 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	}
 	claimCandidate := b.add(fleet.KindDeviceClaim, source, display, claim, ref, deps...)
 	b.deviceTypeOf[claimCandidate] = device.DeviceType.ID
-	b.claimDevice[claimCandidate] = Name(ref, fleet.KindDevice)
+	b.claimDevice[claimCandidate] = b.lookup(fleet.KindDevice, ref)
 	// A Device needs a serial, a system UUID, or Fleet's explicit marker
 	// that no hardware identity is recorded. Identity is never invented: a
 	// device without a reviewed chassis serial is recorded as unidentified,
@@ -570,9 +616,8 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 		}
 		if netbox.NotInstalled(device.Status) {
 			message := "NetBox status is " + netbox.ChoiceValue(device.Status) + " and no reviewed chassis serial is recorded; the DeviceClaim is planned and the Device is created once a serial is recorded or the device is installed"
-			name := Name(ref, fleet.KindDevice)
-			if slices.ContainsFunc(b.in.Existing[fleet.KindDevice], func(o unstructured.Unstructured) bool { return o.GetName() == name }) {
-				message += "; Device " + name + " already exists and is left unchanged"
+			if existing := b.existingByLabel(fleet.KindDevice, ref); existing != nil {
+				message += "; Device " + existing.GetName() + " already exists and is left unchanged"
 			}
 			b.record(source, netboxv1alpha1.RecordStateExcluded, ReasonAwaitingIdentity, message)
 			return
@@ -599,7 +644,7 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 		endpoint, problem, retired := bmcEndpoint(device, b.bmcInterfaceIPs[device.ID], b.ips, b.bmcVRFs)
 		kept := ""
 		if retired {
-			kept = appliedEndpoint(b.in.Existing[fleet.KindDevice], Name(ref, fleet.KindDevice))
+			kept = appliedEndpoint(b.in.Existing[fleet.KindDevice], b.lookup(fleet.KindDevice, ref))
 		}
 		switch {
 		case identity.Unidentified:

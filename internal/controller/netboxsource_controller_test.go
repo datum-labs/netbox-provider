@@ -93,7 +93,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 				labels := obj.GetLabels()
 				Expect(labels).To(HaveLen(3))
 				Expect(labels).To(HaveKeyWithValue(plan.LabelSource, testSystem))
-				Expect(obj.GetName()).To(Equal(plan.Name(plan.SourceKey{Source: testSystem, Type: strings.ReplaceAll(labels[plan.LabelType], ".", "/"), ID: labels[plan.LabelID]}, kind)))
+				Expect(fleet.IsID(obj.GetName())).To(BeTrue(), "%s/%s is a Fleet inventory ID", kind, obj.GetName())
 			}
 		}
 
@@ -110,7 +110,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 
 	It("rejects an existing name from another writer and never overwrites it", func() {
 		h := newHarness()
-		rackName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "100"}, fleet.KindRack)
+		rackName := testName(fleet.KindRack, plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "100"})
 		flux := fleetObject(fleet.KindRack, h.namespace, rackName, map[string]any{
 			"displayName": "Operator rack", "facilityRef": map[string]any{"name": testFacility},
 		})
@@ -168,7 +168,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		Expect(recordFor(s, "dcim/devices/1002", "Device").State).To(Equal(netboxv1alpha1.RecordStateCreated))
 		device := &unstructured.Unstructured{}
 		device.SetGroupVersionKind(fleet.GVK(fleet.KindDevice))
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1002"}, fleet.KindDevice)}, device)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: h.named(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1002"})}, device)).To(Succeed())
 		identity, _, _ := unstructured.NestedMap(device.Object, "spec", "identity")
 		Expect(identity).To(HaveKeyWithValue("unidentified", true))
 		Expect(identity).To(HaveKeyWithValue("unidentifiedReason", plan.UnidentifiedSerialUnreviewed))
@@ -177,7 +177,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		Expect(recordFor(s, "dcim/devices/1001", "")).To(SatisfyAll(
 			HaveField("State", netboxv1alpha1.RecordStateUnresolved), HaveField("Reason", plan.ReasonIdentityUnavailable)))
 		Expect(recordFor(s, "dcim/devices/1001", "DeviceClaim").State).To(Equal(netboxv1alpha1.RecordStateCreated))
-		Expect(h.recorder.Applies()).NotTo(ContainElement("Device/" + plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1001"}, fleet.KindDevice)))
+		Expect(h.named(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1001"})).To(BeEmpty())
 	})
 
 	DescribeTable("plans only the claim of a device that is not installed and has no serial, and its Device on arrival", func(arrivesWith string) {
@@ -189,7 +189,7 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		get := func(kind string) (*unstructured.Unstructured, error) {
 			obj := &unstructured.Unstructured{}
 			obj.SetGroupVersionKind(fleet.GVK(kind))
-			return obj, k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: plan.Name(key, kind)}, obj)
+			return obj, k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: testName(kind, key)}, obj)
 		}
 
 		_, err := h.reconcile()
@@ -200,12 +200,12 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		Expect(recordFor(s, "dcim/devices/1000", "DeviceClaim").State).To(Equal(netboxv1alpha1.RecordStateCreated))
 		claim, err := get(fleet.KindDeviceClaim)
 		Expect(err).NotTo(HaveOccurred())
-		typeName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDeviceType, ID: "500"}, fleet.KindDeviceType)
+		typeName := testName(fleet.KindDeviceType, plan.SourceKey{Source: testSystem, Type: plan.TypeDeviceType, ID: "500"})
 		Expect(claim.Object["spec"]).To(HaveKeyWithValue("deviceTypeRef", map[string]any{"name": typeName}))
 		Expect(claim.Object["spec"]).NotTo(HaveKey("expectedSerial"))
 		_, err = get(fleet.KindDevice)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no placeholder Device holds the planned slot")
-		Expect(h.recorder.Applies()).NotTo(ContainElement("Device/" + plan.Name(key, fleet.KindDevice)))
+		Expect(h.recorder.Applies()).NotTo(ContainElement("Device/" + testName(fleet.KindDevice, key)))
 		Expect(s.Status.Records).To(ContainElement(SatisfyAll(HaveField("Source", "dcim/cables/5000"), HaveField("Reason", plan.ReasonEndpointUnavailable))))
 
 		// Waiting writes nothing.
@@ -270,10 +270,10 @@ var _ = Describe("NetBoxSource reconcile", func() {
 		Expect(recordFor(s, "dcim/devices/1000", "Device")).To(SatisfyAll(
 			HaveField("State", netboxv1alpha1.RecordStateQuarantined), HaveField("Reason", plan.ReasonIdentityCollision)))
 		Expect(recordFor(s, "dcim/devices/1000", "DeviceClaim").Reason).To(Equal(plan.ReasonDependencyBlocked))
-		Expect(h.recorder.Applies()).NotTo(ContainElement("Device/" + plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)))
+		Expect(h.recorder.Applies()).NotTo(ContainElement("Device/" + testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})))
 		Expect(recordFor(s, "dcim/cables/5000", "Cable").Reason).To(Equal(plan.ReasonDependencyBlocked), "a cable never references a Device that is not created")
 		for _, created := range h.recorder.Applies() {
-			Expect(created).NotTo(Equal("Cable/" + plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5000"}, fleet.KindCable)))
+			Expect(created).NotTo(Equal("Cable/" + testName(fleet.KindCable, plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5000"})))
 		}
 	})
 

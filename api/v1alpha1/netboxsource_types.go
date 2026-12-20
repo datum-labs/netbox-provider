@@ -339,6 +339,37 @@ type NetBoxSourceStatus struct {
 	// +listType=atomic
 	// +optional
 	PendingReleases []PendingRelease `json:"pendingReleases,omitempty"`
+
+	// ReservedNames lists the Fleet record names this controller chose for
+	// source records whose record it has not yet observed in Fleet. Fleet
+	// record names are random IDs, so a name is reserved here, in the status
+	// write that precedes any Fleet write, and reused until a record of that
+	// kind with that name and this source's labels is observed. A create whose
+	// response was lost is retried under the same name, never duplicated. An
+	// entry is never dropped because its record is absent. Sorted by kind,
+	// source and name; at most one entry per kind and source record.
+	//
+	// +kubebuilder:validation:MaxItems=2000
+	// +listType=atomic
+	// +optional
+	ReservedNames []ReservedName `json:"reservedNames,omitempty"`
+}
+
+// ReservedName is a Fleet record name reserved for one source record and
+// kind.
+type ReservedName struct {
+	// Kind is the Fleet kind.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Kind string `json:"kind"`
+	// Source is the source record key, such as dcim/devices/12.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	Source string `json:"source"`
+	// Name is the Fleet record name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
 }
 
 // InterimDevice is a Device whose interim apply kept the old components its

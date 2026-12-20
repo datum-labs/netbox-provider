@@ -630,7 +630,7 @@ func (b *builder) powerFeeds() {
 		}
 		ref := b.ref(TypePowerFeed, feed.ID)
 		spec := fleet.PowerFeedSpec{
-			DisplayName:  displayName(feed.Name, Name(ref, fleet.KindPowerFeed)),
+			DisplayName:  displayName(feed.Name, b.name(fleet.KindPowerFeed, ref).name),
 			FacilityRef:  fleet.LocalReference{Name: facility},
 			Supply:       supply(feed),
 			Terminations: []fleet.Component{{ID: feedOutput, Name: feedOutput, Type: fleet.ComponentPowerOutlet}},
@@ -797,7 +797,7 @@ func (b *builder) cables() {
 		}
 		ref := b.ref(TypeCable, cable.ID)
 		spec := fleet.CableSpec{
-			DisplayName: displayName(cable.Label, Name(ref, fleet.KindCable)),
+			DisplayName: displayName(cable.Label, b.name(fleet.KindCable, ref).name),
 			Medium:      medium,
 			Lanes:       []fleet.CableLane{{ID: "lane-1", A: a.end, B: z.end}},
 		}
@@ -812,6 +812,9 @@ func (b *builder) cables() {
 func recordLabel(c *Candidate) string {
 	if c.Object == nil {
 		return c.Name
+	}
+	if c.label != "" {
+		return c.label
 	}
 	if name := c.Object.GetAnnotations()[AnnotationDisplayName]; name != "" {
 		return name

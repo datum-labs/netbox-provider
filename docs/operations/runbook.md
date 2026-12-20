@@ -131,6 +131,37 @@ min_over_time(netbox_provider_interim_devices[45m]) > 0
 min_over_time(netbox_provider_undelivered_cable_references[45m]) > 0
 ```
 
+## Records wait for a name reservation
+
+**Signs.** Records are `Unresolved` with reason `NameReservationLimit`, and
+`status.reservedNames` holds 2,000 entries.
+
+**What it means.** Each record this controller creates is named with a
+random ID reserved in `status.reservedNames` before it is written; see
+[Record names](../architecture/design.md#record-names). At most 2,000 names
+are reserved at once. A large first import creates up to that many records,
+and the rest wait. Each reservation is dropped once its record is observed,
+so the next reconcile, a minute later, creates the next batch. This clears on
+its own; nothing needs to be done while the count of created records grows.
+
+**When it does not clear.** A reservation is never dropped because its record
+is absent, so a create whose outcome was unknown is never duplicated. A record
+that is never created, for example one NetBox removed before it was written,
+keeps its reservation. If the list stays full while nothing is created:
+
+1. Put the source in `Observe` mode, and make sure no other importer runs for
+   its `sourceID`.
+2. For each entry, look for a Fleet record of its `kind` with its `name` in the
+   target namespace. A record that exists must keep its entry until the
+   controller observes it with this source's labels; if it exists without
+   them, another writer has the name and the source record is quarantined as
+   `NameConflict`.
+3. Remove only entries whose record does not exist and whose source record
+   NetBox no longer has, or that the plan no longer creates, by editing the
+   status subresource. Removing the entry of a create whose outcome is unknown
+   can duplicate the record.
+4. Set `mode: Create` again.
+
 ## Review a BMC endpoint change
 
 Fleet sends a Device's credentials and power commands to its BMC endpoint, so

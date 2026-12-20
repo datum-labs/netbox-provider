@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -81,21 +80,6 @@ func KeyOf(obj *unstructured.Unstructured) (SourceKey, bool) {
 	labels := obj.GetLabels()
 	key := SourceKey{Source: labels[LabelSource], Type: strings.ReplaceAll(labels[LabelType], ".", "/"), ID: labels[LabelID]}
 	return key, key.Source != "" && key.Type != "" && key.ID != ""
-}
-
-// NamePrefix starts every name this controller generates.
-const NamePrefix = "netbox-"
-
-// Name is this controller's naming rule: "netbox-" and the first 24 hex digits
-// of the sha256 of the versioned, newline-separated tuple (sourceID,
-// collection, id, Fleet kind). It depends only on the source record and the
-// kind, never on mutable NetBox names, so NetBox renames never rename Fleet
-// records, and a claim and device from one NetBox device get distinct names.
-// Changing the sourceID changes every name, which is why it is immutable.
-// This is not a Fleet convention.
-func Name(key SourceKey, kind string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("netbox-provider-name/v1\n%s\n%s\n%s\n%s", key.Source, key.Type, key.ID, kind)))
-	return NamePrefix + hex.EncodeToString(sum[:])[:24]
 }
 
 const maxDisplayName = 253
