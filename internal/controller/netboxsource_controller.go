@@ -112,6 +112,11 @@ const (
 	maxWaitingFor     = 16
 	// namedInMessage is how many Cable references a condition message names.
 	namedInMessage = 3
+	// maxReservedNames bounds status.reservedNames, about 80 bytes an entry.
+	// A Create-mode plan mints names only while there is room; further
+	// creates wait for the next reconcile, once the records created before
+	// them are observed and their reservations dropped.
+	maxReservedNames = 2000
 )
 
 // NetBoxSourceReconciler reconciles NetBoxSource objects.
@@ -140,7 +145,9 @@ type NetBoxSourceReconciler struct {
 	Now func() time.Time
 	// NewReader builds the NetBox reader; nil uses netbox.New.
 	NewReader func(netbox.Config) (netbox.Reader, error)
-	Recorder  events.EventRecorder
+	// NewName mints Fleet record names; nil uses fleet.NewID.
+	NewName  func() string
+	Recorder events.EventRecorder
 
 	// tokensMu guards rejected and used. rejected remembers, per source, the
 	// token NetBox last rejected, so a reconcile does not send it again before
@@ -313,14 +320,31 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 	// record another writer created is never planned as this controller's.
 	held, releaseStopped := r.retryReleases(ctx, &source, source.Spec.Mode == netboxv1alpha1.SourceModeCreate, nil)
 
-	p := plan.Build(plan.Input{
+	// Names reserved by earlier reconciles are reused until their records are
+	// observed. Only Create mode reserves the names it mints: Observe mode
+	// writes nothing, so the names it previews are provisional.
+	writing := source.Spec.Mode == netboxv1alpha1.SourceModeCreate
+	reserved := plan.Unobserved(reservations(status.ReservedNames), source.Spec.SourceID, existing)
+	in := plan.Input{
 		System:    source.Spec.SourceID,
 		Namespace: source.Spec.Target.Namespace,
 		Snapshot:  snapshot,
 		Mapping:   mapping.Spec,
 		Existing:  existing,
 		Held:      held,
-	})
+		Reserved:  reserved,
+		NewName:   r.NewName,
+	}
+	if writing {
+		in.ReservationLimit = maxReservedNames
+	}
+	p := plan.Build(in)
+	status.ReservedNames = reservedNames(reserved)
+	if writing {
+		// Persisted by the status write that precedes any Fleet write below,
+		// or by the final one when nothing is written.
+		status.ReservedNames = reservedNames(plan.MergeReservations(reserved, p.Minted))
+	}
 
 	created, updated, uncertain := 0, 0, 0
 	var interim map[string][]string
@@ -355,6 +379,9 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 			set(ConditionApplied, metav1.ConditionTrue, ReasonApplied, fmt.Sprintf("created %d and updated %d records", created, updated))
 		}
 	}
+	if writing && uncertain == 0 && deferred(p) {
+		requeue = min(requeue, pollInterval)
+	}
 	releasePending := ""
 	if pending := len(status.PendingReleases); pending > 0 {
 		releasePending = fmt.Sprintf("%d records another writer created still hold fields this controller applied; they stay quarantined until a Create-mode reconcile releases them; see status.pendingReleases", pending)
@@ -386,6 +413,33 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		"create", status.Plan.Create, "update", status.Plan.Update, "created", created, "updated", updated,
 		"uncertain", uncertain, "quarantined", status.Plan.Quarantined)
 	return ctrl.Result{RequeueAfter: requeue}, r.updateStatus(ctx, &source)
+}
+
+// reservations converts status.reservedNames for the plan.
+func reservations(names []netboxv1alpha1.ReservedName) []plan.Reservation {
+	out := make([]plan.Reservation, 0, len(names))
+	for _, n := range names {
+		out = append(out, plan.Reservation{Kind: n.Kind, Source: n.Source, Name: n.Name})
+	}
+	return out
+}
+
+// reservedNames converts the plan's reservations for status.
+func reservedNames(r []plan.Reservation) []netboxv1alpha1.ReservedName {
+	if len(r) == 0 {
+		return nil
+	}
+	out := make([]netboxv1alpha1.ReservedName, 0, len(r))
+	for _, n := range r {
+		out = append(out, netboxv1alpha1.ReservedName{Kind: n.Kind, Source: n.Source, Name: n.Name})
+	}
+	return out
+}
+
+// deferred reports whether the plan left creates for a later reconcile
+// because the reservation list was full.
+func deferred(p *plan.Plan) bool {
+	return slices.ContainsFunc(p.Candidates, func(c *plan.Candidate) bool { return c.Reason == plan.ReasonNameReservationLimit })
 }
 
 // interval is the source's re-read period.

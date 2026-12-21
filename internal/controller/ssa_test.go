@@ -19,8 +19,8 @@ import (
 )
 
 var _ = Describe("server-side apply field ownership", func() {
-	deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
-	claimName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDeviceClaim)
+	deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
+	claimName := testName(fleet.KindDeviceClaim, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
 
 	// created runs one Create-mode reconcile and returns the harness.
 	created := func() *harness {
@@ -129,16 +129,16 @@ var _ = Describe("server-side apply field ownership", func() {
 
 	It("quarantines a conflict with another manager instead of forcing ownership", func() {
 		h := created()
-		Expect(otherApply(h, "example-operator", map[string]any{"displayName": "operator-chosen-name"}, true)).To(Succeed())
+		Expect(otherApply(h, "example-operator", map[string]any{"assetTag": "OPERATOR-ASSET-0001"}, true)).To(Succeed())
 
 		later(h, time.Hour)
 		Expect(h.recorder.Applies()).To(HaveLen(39), "the drifted Device is applied once, without force")
 		rec := recordFor(h.source(), "dcim/devices/1000", "Device")
 		Expect(rec.State).To(Equal(netboxv1alpha1.RecordStateQuarantined))
 		Expect(rec.Reason).To(Equal(plan.ReasonApplyConflict))
-		Expect(rec.Message).To(SatisfyAll(ContainSubstring("example-operator"), ContainSubstring(".spec.displayName")))
-		name, _, _ := unstructured.NestedString(device(h).Object, "spec", "displayName")
-		Expect(name).To(Equal("operator-chosen-name"), "the other manager keeps its field")
+		Expect(rec.Message).To(SatisfyAll(ContainSubstring("example-operator"), ContainSubstring(".spec.assetTag")))
+		tag, _, _ := unstructured.NestedString(device(h).Object, "spec", "assetTag")
+		Expect(tag).To(Equal("OPERATOR-ASSET-0001"), "the other manager keeps its field")
 	})
 
 	It("quarantines a change to an immutable field without writing it", func() {

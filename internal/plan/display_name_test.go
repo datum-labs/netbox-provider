@@ -31,7 +31,6 @@ func TestEveryWrittenKindCarriesItsNetBoxName(t *testing.T) {
 		"DeviceType dcim/device-types/500":   "Example 1U Server",
 		"PowerFeed dcim/power-feeds/6000":    "Example Feed A",
 		"DeviceClaim dcim/devices/1000":      "example-server-a",
-		"Device dcim/devices/1000":           "example-server-a",
 		"DeviceClaim dcim/devices/1001":      "example-server-b",
 		"Cable dcim/cables/5000":             "example-server-a:eth1 ↔ example-switch-a:swp1",
 		"Cable dcim/cables/5001":             "Example power A",
@@ -46,15 +45,22 @@ func TestEveryWrittenKindCarriesItsNetBoxName(t *testing.T) {
 	}
 	for _, c := range p.Candidates {
 		name, ok := displayName(c)
-		if !ok || name == "" || strings.HasPrefix(name, plan.NamePrefix) {
+		if c.Kind == fleet.KindDevice {
+			// Fleet names a Device only by its ID; the claim carries the
+			// NetBox name.
+			if ok || field(t, c, "displayName") != nil {
+				t.Errorf("%s carries a display name %q %v", c.Key(), name, field(t, c, "displayName"))
+			}
+		} else if !ok || name == "" || fleet.IsID(name) {
 			t.Errorf("%s display name %q", c.Key(), name)
 		}
 		if c.Object.GetAnnotations()[plan.AnnotationAppliedDigest] != plan.AppliedDigest(c.Object) {
 			t.Errorf("%s digest does not cover its display name", c.Key())
 		}
 	}
-	if got := field(t, candidate(t, p, fleet.KindCable, "dcim/cables/5000"), "displayName"); got != plan.Name(key(plan.TypeCable, "5000"), fleet.KindCable) {
-		t.Errorf("spec.displayName changed: %v", got)
+	// An unlabelled cable's spec.displayName falls back to its record name.
+	if cable := candidate(t, p, fleet.KindCable, "dcim/cables/5000"); field(t, cable, "displayName") != cable.Name {
+		t.Errorf("spec.displayName changed: %v", field(t, cable, "displayName"))
 	}
 }
 
@@ -66,7 +72,7 @@ func TestUnnamedDeviceIsNamedByItsType(t *testing.T) {
 		}
 	}
 	p := plan.Build(in)
-	for _, kind := range []string{fleet.KindDevice, fleet.KindDeviceClaim} {
+	for _, kind := range []string{fleet.KindDeviceClaim} {
 		if got, _ := displayName(candidate(t, p, kind, "dcim/devices/1000")); got != "Example Vendor Example 1U Server (1000)" {
 			t.Errorf("%s display name %q", kind, got)
 		}
@@ -135,7 +141,14 @@ func TestRecordsWrittenBeforeGainTheirDisplayNameAndNothingElse(t *testing.T) {
 			in.Snapshot.Physical = physicalFacts(in)
 		}
 		p := plan.Build(in)
-		if p.Count(plan.ActionUpdate) != len(objs) || p.Count(plan.ActionCreate) != 0 {
+		devices := 0
+		for _, obj := range objs {
+			if obj.GetKind() == fleet.KindDevice {
+				devices++
+			}
+		}
+		// A Device has no display name to gain.
+		if p.Count(plan.ActionUpdate) != len(objs)-devices || p.Count(plan.ActionUnchanged) != devices || p.Count(plan.ActionCreate) != 0 {
 			t.Fatalf("physical %v: outcomes %v", physical, outcomes(p))
 		}
 		live := map[string]unstructured.Unstructured{}
@@ -143,6 +156,9 @@ func TestRecordsWrittenBeforeGainTheirDisplayNameAndNothingElse(t *testing.T) {
 			live[obj.GetKind()+"/"+obj.GetName()] = obj
 		}
 		for _, c := range p.Candidates {
+			if c.Kind == fleet.KindDevice {
+				continue
+			}
 			before := live[c.Key()]
 			if !reflect.DeepEqual(c.Object.Object["spec"], before.Object["spec"]) || !reflect.DeepEqual(c.Object.GetLabels(), before.GetLabels()) {
 				t.Errorf("physical %v: %s changes more than its display name", physical, c.Key())
@@ -232,5 +248,51 @@ func TestAnotherManagersDisplayNameIsLeftAlone(t *testing.T) {
 	}
 	if got := outcomes(plan.Build(withExisting(input(t), objs...)))["Rack dcim/racks/100"]; got.action != plan.ActionUnchanged {
 		t.Fatalf("after yielding, the rack is %+v", got)
+	}
+}
+
+// A Device this controller applied with a display name, before Devices lost
+// theirs, has it removed by the next apply, and is then unchanged.
+func TestDeviceDisplayNameAppliedBeforeIsRemoved(t *testing.T) {
+	for _, physical := range []bool{false, true} {
+		var objs []unstructured.Unstructured
+		for _, c := range plan.Build(input(t)).Candidates {
+			obj := c.Object.DeepCopy()
+			if c.Kind == fleet.KindDevice {
+				annotations := obj.GetAnnotations()
+				annotations[plan.AnnotationDisplayName] = "example-server-a"
+				obj.SetAnnotations(annotations)
+				_ = unstructured.SetNestedField(obj.Object, "example-server-a", "spec", "displayName")
+				annotations[plan.AnnotationAppliedDigest] = plan.AppliedDigest(obj)
+				obj.SetAnnotations(annotations)
+			}
+			objs = append(objs, *appliedWhole(obj))
+		}
+		in := withExisting(input(t), objs...)
+		if physical {
+			in.Snapshot.Physical = physicalFacts(in)
+		}
+		p := plan.Build(in)
+		var after []unstructured.Unstructured
+		for _, c := range p.Candidates {
+			want := plan.ActionUnchanged
+			if c.Kind == fleet.KindDevice {
+				want = plan.ActionUpdate
+				if _, ok := displayName(c); ok || field(t, c, "displayName") != nil {
+					t.Errorf("physical %v: %s keeps a display name", physical, c.Key())
+				}
+			}
+			if c.Action != want {
+				t.Errorf("physical %v: %s is %s/%s, want %s", physical, c.Key(), c.Action, c.Reason, want)
+			}
+			after = append(after, *appliedWhole(c.Object.DeepCopy()))
+		}
+		in = withExisting(input(t), after...)
+		if physical {
+			in.Snapshot.Physical = physicalFacts(in)
+		}
+		if p := plan.Build(in); p.Count(plan.ActionUnchanged) != len(after) {
+			t.Fatalf("physical %v: second pass %v", physical, outcomes(p))
+		}
 	}
 }

@@ -66,7 +66,7 @@ One NetBox instance connected to one Fleet namespace.
 | Field | Meaning |
 | --- | --- |
 | `url` | HTTPS installation root, optional path prefix, no `/api`, credentials, query or fragment. CEL-validated and validated again by the reader. |
-| `sourceID` | Operator-assigned stable identifier, written as the `netbox.miloapis.com/source` label. Immutable, because every generated name depends on it. Not a hostname. |
+| `sourceID` | Operator-assigned stable identifier, written as the `netbox.miloapis.com/source` label. Immutable, because every record is found again by it. Not a hostname. |
 | `tokenSecretRef` | `{name, key}`; key defaults to `token`. Same namespace as the source. |
 | `authScheme` | `Bearer` (NetBox v2 tokens, default) or `Token` (legacy v1). |
 | `scope.siteIDs` | Optional site filter, sent to NetBox and required to survive pagination. |
@@ -81,7 +81,8 @@ Status holds `ConfigurationResolved`, `SourceObserved`, `FleetObserved`,
 observation's snapshot digest, observation time, mapping revision and
 collection counts; plan counts; up to 100 notable records, conflicts first;
 and the [Cable references](#cable-references) the last reconcile left
-undelivered, with up to 100 Devices left interim. Status never contains serials, asset
+undelivered, with up to 100 Devices left interim; and up to 2,000
+[reserved record names](#record-names). Status never contains serials, asset
 tags, tokens, or response bodies.
 
 ### NetBoxMapping
@@ -154,7 +155,9 @@ three the device is `Unresolved`, never placed by inference.
    and Fleet state. Every candidate is `Create`, `Update`, `Unchanged`,
    `Quarantined` or `Unresolved`. There is no adoption or delete action.
 6. **Apply, only in Create mode.** First write status naming the snapshot digest
-   and mapping revision the writes come from. Then apply racks, power feeds,
+   and mapping revision the writes come from, and reserving the names of the
+   records to be created (see [Record names](#record-names)). If that write
+   fails, nothing is written to Fleet. Then apply racks, power feeds,
    claims, devices and cables, each after what it references, as described in
    [Writes](#writes-server-side-apply). A definite rejection quarantines the
    record. Any other error makes the outcome unknown: `Applied=Unknown`,
@@ -197,12 +200,13 @@ Fleet records carry no authorship or source fields: who wrote a record comes
 from Milo audit logs, and when from `metadata.creationTimestamp`. The link to
 NetBox is only this controller's metadata. The three labels identify the
 NetBox record; annotations record the snapshot digest, mapping revision,
-observation time and the NetBox name as `kubernetes.io/display-name`. No
-separate reference string is written, because nothing would read it. Example:
+observation time and, on every kind but Device, the NetBox name as
+`kubernetes.io/display-name`. No separate reference string is written,
+because nothing would read it. Example, a Device and its claim:
 
 ```yaml
 metadata:
-  name: netbox-d6e24bd6be606a8873be3ef8
+  name: k7m2x9q4ab
   labels:
     netbox.miloapis.com/source: example-netbox
     netbox.miloapis.com/type: dcim.devices
@@ -211,19 +215,97 @@ metadata:
     netbox.miloapis.com/snapshot-digest: sha256:...
     netbox.miloapis.com/mapping-revision: example-reviewed-1
     netbox.miloapis.com/observed-at: "2026-01-02T03:04:05Z"
-    kubernetes.io/display-name: example-server-a
 spec:
-  claimRef: {name: netbox-...}
+  claimRef: {name: q2w3e4r5t6}
   identity: {manufacturer: Example Vendor, model: Example 1U Server, serial: SYNTH-CHASSIS-0001}
   assetTag: SYNTH-ASSET-0001
-  displayName: example-server-a
   modelShape: {heightUnits: 1, fullDepth: true}
   topologyAuthority: Cable
+---
+metadata:
+  name: q2w3e4r5t6
+  labels: {netbox.miloapis.com/source: example-netbox, netbox.miloapis.com/type: dcim.devices, netbox.miloapis.com/id: "1000"}
+  annotations:
+    kubernetes.io/display-name: example-server-a
+spec:
+  displayName: example-server-a
+  ...
 ```
 
-Names follow this controller's own rule: `netbox-` and the first 24 hex digits
-of the sha256 of the versioned tuple (sourceID, collection, ID, Fleet kind).
-NetBox renames never rename Fleet records.
+### Record names
+
+Fleet names every inventory record with a random, meaningless ID: ten
+characters of lowercase Crockford base32 (no `i`, `l`, `o` or `u`), the first
+a letter, such as `k7m2x9q4ab`. This controller names the records it creates
+the same way, drawn from a cryptographic random source. A name says nothing
+about NetBox; the record is found again only by its three labels. NetBox
+renames never rename Fleet records.
+
+A planned record's name, and every reference to it from another planned
+record, is resolved in this order:
+
+1. **The existing record.** The record of that kind in the target namespace
+   that carries this source record's labels keeps its name, whatever it is.
+   Records this controller named before names were random keep theirs; there
+   is no migration. If two or more records of one kind carry the same labels,
+   the source record is `Quarantined/SourceAlreadyRecorded`, naming them, and
+   neither is written nor a third created.
+2. **A reserved name.** The name an earlier reconcile reserved for that kind
+   and source record in `status.reservedNames`.
+3. **A new ID.** Otherwise a new ID is drawn, retried if it equals the name of
+   any record of that kind, any reservation, or any other name in the plan.
+
+A record without this controller's labels is never adopted. Its name is
+simply taken: a new ID never equals it. Only a reserved name another writer
+took before this controller's create landed is a conflict, and that record is
+`Quarantined/NameConflict` as before.
+
+**Reservations.** A random name cannot be computed again, so it is written
+down before it is used. In Create mode the new names a plan creates records
+under are added to `status.reservedNames` (kind, source record key and name)
+in the same optimistic-concurrency status write that already precedes every
+Fleet write, on both the per-source and the shared pinned-site path. If that
+write fails, nothing reaches Fleet. A later reconcile reads the reservations
+back, so a create whose outcome was unknown, such as a lost response, is
+retried under the same name, or is found by its labels if it landed, and is
+never created twice. A reservation is dropped only once a record of its kind
+with its name and this source's labels is observed, never because its record
+is absent. Entries are sorted by kind, source record and name.
+
+The list is bounded at 2,000 entries, about 160 KiB of status. A Create-mode
+plan draws new names only while the list has room; further creates, and what
+depends on them, are `Unresolved/NameReservationLimit` and the source is
+re-read after a minute, once the records created before them are observed and
+their reservations dropped. A large first import therefore lands over several
+reconciles. A reservation whose record is never created, for example because
+NetBox drops the record before it is written, stays until an operator removes
+it from status.
+
+The shared path's verification plan, built from the Fleet state read after
+its writes, resolves every name from the records just written, the
+reservations, or the names the first plan previewed for records it did not
+write. It never draws a new name; if it would, the source holds and is
+re-read.
+
+`Observe` mode writes nothing, so it reserves nothing: the names it shows for
+records it would create are a preview and change from one reconcile to the
+next. A record's name is fixed when its first Create-mode plan reserves it.
+
+**One writer per source.** Only one importer may run for a sourceID: the
+manager runs one leader, and a source maps one NetBox to one Fleet namespace.
+Two writers for one source would each draw a name for the same record, and
+neither sees the other's reservation until its record is observed, so both
+could create it. The labels would then show the duplicate, quarantined as
+`SourceAlreadyRecorded`, but a duplicate would already exist.
+
+**Devices have no display name.** Fleet shows a Device by its identity and
+placement, not by a name, so a Device carries neither
+`kubernetes.io/display-name` nor `spec.displayName`. Its DeviceClaim keeps the
+NetBox device's name, and so do Racks, PowerFeeds, Cables, Manufacturers and
+DeviceTypes. A Cable's derived display name still uses the NetBox device
+name for its ends. A Device this controller applied a display name to before
+loses it on its next apply, as one `Update`; one another manager owns is left
+alone.
 
 Circuits, power panels, operational Sites, service associations and
 `reportedPlacement` are **not imported**. Fleet's earlier offline importer
@@ -476,11 +558,11 @@ not count.
 lanes:
   - id: lane-1
     a:
-      deviceRef: {name: netbox-...}
+      deviceRef: {name: k7m2x9q4ab}
       componentID: interface-templates-12
       position: 1
       breakoutLane: 2
-    b: {deviceRef: {name: netbox-...}, componentID: interfaces-34, position: 1}
+    b: {deviceRef: {name: q2w3e4r5t6}, componentID: interfaces-34, position: 1}
 ```
 
 Fleet rejects a Cable whose two ends occupy the same termination: the same
@@ -668,7 +750,7 @@ its Device, by a spec update, and by a no-op reconcile.
 | Existing record | Outcome |
 | --- | --- |
 | None | `Create`: the first apply creates it. Server-side apply has no create-only precondition, so if another writer creates the name between observation and apply, the apply merges into that record. The controller detects this from the other manager in the response, immediately applies an empty configuration preconditioned on that record's UID, which removes every field only it owned (its labels, annotations and any spec field the other writer did not set), and quarantines it as `NameConflict`. Fields the other writer set identically stay theirs. If that release fails, the record still carries this controller's labels and ownership, so the controller records it in `status.pendingReleases` with its UID before any further write, and every later Create-mode reconcile retries the release and holds the record as `Quarantined/NameConflict`, never `Unchanged` or `Update`, until it succeeds. Meanwhile `Applied` and `Ready` are `Unknown` with reason `ReleasePending`; see the [runbook](../operations/runbook.md#a-release-is-pending). A conflicting field fails the apply before anything is written. |
-| Same name without this source's labels | `Quarantined/NameConflict`; never written. |
+| Same name without this source's labels | Only possible for a reserved name another writer took first. `Quarantined/NameConflict`; never written. |
 | This source's labels, but not applied by `netbox-provider` | `Quarantined/NotApplyOwned`; never adopted. |
 | Applied by `netbox-provider`, and an immutable field would change | `Quarantined/ImmutableChanged`; no call is made. A Device's `identity` and `claimRef`, and a claim's `placement` and `lifecycle`, are immutable in Fleet; for example, "hardware identity changed in NetBox; ... a hardware swap is a new Device". A record is never deleted and recreated. Other rejections Fleet makes are quarantined with its message. |
 | Applied by `netbox-provider`, last applied digest and values equal | `Unchanged`; nothing is sent. |
@@ -829,13 +911,15 @@ fixed budget.
 | Expected MACs are never ambiguous or invented | Only NetBox's MAC on a physical interface, normalized; an invalid, oversized or repeated MAC is left empty and noted | `TestExpectedMACs`, `TestMoreMACsThanFleetAllowsWritesNone`, `TestExpectedMACsFollowNetBox`, `TestInterfaceMACPrefersThePrimaryMACAddress`, `are written in Fleet's form, and a MAC NetBox records twice is removed from both interfaces` |
 | Credential custom fields never cross | Custom fields are not decoded; nothing logs raw records | `never reach the snapshot, its digest input, the plan, Fleet, status or logs`, `TestSnapshotAllowlistsFieldsAndIsStable` |
 | No two Devices share a BMC endpoint | A planned endpoint equal to another planned or existing Device's, from any writer, quarantines it | `TestDevicesNeverShareABMCEndpoint` |
-| Records not written by this controller are never adopted | Same name without matching correlation labels is `Quarantined/NameConflict`, even with an identical spec; Flux labels are named in the message | `never adopts an identical record that lacks this controller's labels`, `rejects an existing name from another writer`, `TestSameNameWithoutOurLabelsIsNeverAdopted` |
+| Records not written by this controller are never adopted | A record without matching correlation labels is never correlated, even with an identical spec; a new name never equals its name, and a reserved name it took is `Quarantined/NameConflict`, with Flux labels named in the message | `never adopts an identical record that lacks this controller's labels`, `rejects an existing name from another writer`, `TestSameNameWithoutOurLabelsIsNeverAdopted` |
 | Equal records are no-ops; owned fields follow NetBox | Correlated by labels and this controller's apply ownership; unchanged digest and values send nothing, differences are `Update`. Records it did not apply are `Quarantined/NotApplyOwned` | `then is a no-op`, `TestOwnedFieldChangeIsUpdated`, `TestRecordNotAppliedByThisControllerIsNeverAdopted` |
 | A template edit moves component IDs once, with no dangling Cable | One Device Update per affected Device, staged through its interim; its Cables and DeviceType are updated in the same plan; the next plan writes nothing | `TestTemplateChangesMoveComponentIDsInOneDeviceUpdate`, `moves one component between its template and instance IDs with one Device update each way` |
 | Inventory records physical ports only | A breakout lane, recognized only by its manufacturer's naming rule and its device type's templates, is not a component; a cable on it names its port and `breakoutLane`; a lane component already applied is dropped through the staged move | `TestBreakoutLanesAreNotComponents`, `TestCablesOnABrokenOutPortNameThePortAndLane`, `TestPlannedLaneCablesDoNotBreakOutAPort`, `TestOtherManufacturersKeepEveryInterface`, `TestLaneComponentsMoveToTheirPortOnTheNextReconcile`, `records the switch's ports only, and its Cables on the port with their lanes, which Fleet admits`, `drops lane components already recorded and moves their Cables to the port on the next reconcile` |
 | Undelivered Cable references and interim Devices are visible | `CableReferencesDelivered`, `status.undeliveredCableReferences`, `status.interimDevices` and two gauges, recomputed from Fleet on every reconcile | `TestUndeliveredReferences`, `is True with zero gauges when every Cable names components its Device has`, `lists a Device left interim by a blocked Cable write, and recovers once the Cable lands`, `reports a Cable this plan does not write that names a component its Device dropped, on every reconcile`, `previews the undelivered references Create mode would leave, writing nothing`, `reports no interim Device for a staged move, since nothing is applied`, `caps interimDevices at 100 and waitingFor at 16, keeps the full count, and the status write succeeds`, `drops a deleted source's series` |
 | Identity collisions are quarantined | Serial, system UUID, asset tag, provider host ID, or provider host ID versus serial matching another Device | `quarantines an identity collision`, `TestIdentityCollisionsAreQuarantined` |
-| No duplicate of a source already labelled under another name | `Quarantined/SourceAlreadyRecorded` | `TestSourceLabelledUnderAnotherNameIsNotDuplicated` |
+| No duplicate of a source record already in Fleet | A record carrying the labels keeps its name; two carrying them are `Quarantined/SourceAlreadyRecorded` and no third is created | `TestExistingRecordKeepsItsNameWhateverItIs`, `TestSourceLabelledTwiceIsNotDuplicated`, `quarantines a source record two labelled records claim, and creates no third` |
+| Names are random and written down before use | New names are Fleet IDs from crypto/rand, reserved in `status.reservedNames` by the status write before any Fleet write; a failed status write writes nothing; an unknown create is retried under its reserved name or found by its labels; a reservation is dropped only once its record is observed; the list is bounded and further creates wait; the shared path's verification plan mints nothing | `TestNewIDHasFleetsForm`, `TestReservedNameIsReusedAndNotMintedAgain`, `TestMintedNameAvoidsNamesInUse`, `TestReservationLimitDefersCreatesAndTheirDependents`, `TestReservationsAreDroppedOnlyOnceObserved`, `TestRebuildAfterWritesMintsNothing`, `names every record with a new Fleet ID reserved in status before it is written`, `reuses the reserved name after a create that did not reach Fleet`, `finds a record whose create response was lost by its labels`, `writes nothing to Fleet when the status write that reserves the names fails`, `reserves and verifies the names of a shared pinned-site write without minting again` |
+| A Device has no display name | No `kubernetes.io/display-name` or `spec.displayName` on a Device; one applied before is removed by one update; its claim and every other kind keep the NetBox name | `TestEveryWrittenKindCarriesItsNetBoxName`, `TestDeviceDisplayNameAppliedBeforeIsRemoved`, `removes the display name it applied to a Device before Devices lost theirs, and keeps a Rack's` |
 | No invented identity | A Device without a reviewed chassis serial carries the unidentified marker, never a serial; a provider-hosted server is `Unresolved/IdentityUnavailable` with its claim still created | `records a device without a chassis serial as unidentified`, `TestDeviceWithoutSerialIsRecordedAsUnidentified`, `admits the unidentified marker only without serial, system UUID or BMC` |
 | A planned slot has no placeholder Device | A device NetBox marks `planned` or `staged` with no reviewed chassis serial is `Excluded/AwaitingIdentity` with its claim still created; its Device is created on arrival against that claim | `TestDeviceNotInstalledWithoutIdentityIsClaimOnly`, `TestClaimOnlyDeviceGainsItsDeviceOnArrival`, `plans only the claim of a device that is not installed and has no serial, and its Device on arrival`, `plans only the claim of a planned device in the third pinned site, and its Device once it is installed with a serial` |
 | One source reads every pinned site, in one plan | The shared physical path reads 1 to 64 pinned sites, which must be exactly the sites of `spec.scope.siteIDs`; each site is qualified on its own and one failure fails the whole read; a scope and pins that differ hold the source with no write; the manager refuses to start on an empty or repeated site list | `TestObserveSitesReadsEveryPinnedSiteAndTheCatalogOnce`, `TestObserveSitesRejectsAnInvalidSiteList`, `TestSharedWriteProfileIsCheckedAtStartup`, `observes three pinned sites of an ordinary Create source without marking another site's records missing`, `holds a source whose pinned sites are not exactly its scope, and writes nothing`, `adds a third site to a converged source: holds every site until re-pinned, then creates only the new site's records and shares the catalog` |
@@ -857,9 +941,10 @@ qualified on its own, and the plan is already built once for the whole
 namespace. It now takes 1 to 64 pinned sites, the most a source scope holds.
 One site is allowed so a source can start with one and grow.
 
-A second NetBoxSource per site was rejected. Every record name is derived
-from the `sourceID`, the NetBox collection and the NetBox ID, and a name
-never changes. A second source with its own `sourceID` would name the
+A second NetBoxSource per site was rejected. Every record is found again by
+its labels, which carry the `sourceID`, the NetBox collection and the NetBox
+ID, and a name never changes. A second source with its own `sourceID` would
+record the
 manufacturers and device types both sites share a second time, so the
 catalog would fork into duplicates or quarantined records, and its racks,
 claims and devices would carry names that cannot later be merged into the

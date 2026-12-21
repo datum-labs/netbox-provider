@@ -70,13 +70,12 @@ func appliedWhole(obj *unstructured.Unstructured) *unstructured.Unstructured {
 // applied only if current source facts back it. Fleet admits a label only on
 // front and rear ports, so this state is built here rather than in Fleet.
 func TestKeptComponentWithAnUnprovenPhysicalFieldHoldsTheDevice(t *testing.T) {
-	device := plan.Name(key(plan.TypeDevice, "1000"), fleet.KindDevice)
 	for _, labelled := range []bool{false, true} {
 		in := input(t)
 		var objs []unstructured.Unstructured
 		for _, c := range plan.Build(in).Candidates {
 			obj := c.Object.DeepCopy()
-			if labelled && c.Kind == fleet.KindDevice && c.Name == device {
+			if labelled && c.Kind == fleet.KindDevice && c.Source == "dcim/devices/1000" {
 				rows, _, _ := unstructured.NestedSlice(obj.Object, "spec", "components")
 				rows[0].(map[string]any)["label"] = "Example label"
 				_ = unstructured.SetNestedSlice(obj.Object, rows, "spec", "components")

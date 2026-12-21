@@ -139,8 +139,10 @@ func TestCablesNeverReferenceRecordsThatAreNotCreated(t *testing.T) {
 	}
 
 	// A planned feed's rack that is not created blocks the feed and its cable.
+	// Another writer took the name reserved for the rack.
 	in := input(t)
-	in.Existing[fleet.KindRack] = []unstructured.Unstructured{object(fleet.KindRack, candidate(t, plan.Build(input(t)), fleet.KindRack, "dcim/racks/100").Name, map[string]any{"displayName": "other"}, nil)}
+	in.Reserved = []plan.Reservation{{Kind: fleet.KindRack, Source: "dcim/racks/100", Name: "k7m2x9q4ab"}}
+	in.Existing[fleet.KindRack] = []unstructured.Unstructured{object(fleet.KindRack, "k7m2x9q4ab", map[string]any{"displayName": "other"}, nil)}
 	got = outcomes(plan.Build(in))
 	if got["Rack dcim/racks/100"].reason != plan.ReasonNameConflict || got["PowerFeed dcim/power-feeds/6000"].reason != plan.ReasonDependencyBlocked ||
 		got["Cable dcim/cables/5002"].reason != plan.ReasonDependencyBlocked {

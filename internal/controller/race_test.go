@@ -22,7 +22,7 @@ import (
 )
 
 var _ = Describe("another writer between plan and apply", func() {
-	rackName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "100"}, fleet.KindRack)
+	rackName := testName(fleet.KindRack, plan.SourceKey{Source: testSystem, Type: plan.TypeRack, ID: "100"})
 
 	It("merges a pending release once and never transfers it to a replacement source", func() {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
@@ -92,7 +92,7 @@ var _ = Describe("another writer between plan and apply", func() {
 
 	DescribeTable("retries create confirmation only for a verified status race", func(scenario string, wantApplies, wantReads int) {
 		h := newHarness().withSourceAndToken(netboxv1alpha1.SourceModeCreate)
-		name := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
+		name := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
 		applies, reads := 0, 0
 		h.recorder.beforeApply = func(kind, target string) {
 			if kind != fleet.KindDevice || target != name {
@@ -363,7 +363,7 @@ var _ = Describe("another writer between plan and apply", func() {
 		source := h.source()
 		source.Spec.Mode = netboxv1alpha1.SourceModeObserve
 		Expect(k8sClient.Update(ctx, source)).To(Succeed())
-		for _, target := range []struct{ kind, name string }{{fleet.KindRack, rackName}, {fleet.KindDevice, plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)}} {
+		for _, target := range []struct{ kind, name string }{{fleet.KindRack, rackName}, {fleet.KindDevice, testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})}} {
 			obj := get(h, target.kind, target.name)
 			source.Status.PendingReleases = append(source.Status.PendingReleases, netboxv1alpha1.PendingRelease{Kind: target.kind, Name: target.name, Namespace: h.namespace, UID: string(obj.GetUID()), Since: metav1.NewTime(testNow)})
 		}

@@ -25,8 +25,8 @@ import (
 )
 
 var _ = Describe("Cable references in status", func() {
-	deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
-	cableName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5000"}, fleet.KindCable)
+	deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
+	cableName := testName(fleet.KindCable, plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5000"})
 	renamed := []struct {
 		collection string
 		id         int

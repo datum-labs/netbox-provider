@@ -19,7 +19,7 @@ import (
 )
 
 var _ = Describe("BMC interface addresses", func() {
-	deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
+	deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
 	endpoint := func(h *harness) string {
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(fleet.GVK(fleet.KindDevice))

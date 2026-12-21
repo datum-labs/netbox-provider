@@ -121,5 +121,8 @@ func readShared(ctx context.Context, local, remote client.Reader, pins ObservePi
 			held[entry.Kind+"/"+entry.Name] = "pending release"
 		}
 	}
-	return &sharedObservation{plan.Input{SharedOrdinaryCreates: true, System: pins.System, Namespace: pins.Target, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing, Held: held}, &fresh, mapping}, nil
+	// The source's reserved names name the records not yet observed, so an
+	// observation previews the names a write would use.
+	reserved := plan.Unobserved(reservations(fresh.Status.ReservedNames), pins.System, existing)
+	return &sharedObservation{plan.Input{SharedOrdinaryCreates: true, System: pins.System, Namespace: pins.Target, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing, Held: held, Reserved: reserved}, &fresh, mapping}, nil
 }

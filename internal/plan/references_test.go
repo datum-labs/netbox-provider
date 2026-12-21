@@ -3,6 +3,7 @@
 package plan_test
 
 import (
+	"sort"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -24,10 +25,10 @@ func landed(blocked ...string) func(*plan.Candidate) bool {
 }
 
 func TestUndeliveredReferences(t *testing.T) {
-	device := plan.Name(key(plan.TypeDevice, "1000"), fleet.KindDevice)
-	cable := plan.Name(key(plan.TypeCable, "5000"), fleet.KindCable)
-	power := plan.Name(key(plan.TypeCable, "5001"), fleet.KindCable)
 	existing := instanceIDRecords(t)
+	device := labelled(t, existing, fleet.KindDevice, key(plan.TypeDevice, "1000"))
+	cable := labelled(t, existing, fleet.KindCable, key(plan.TypeCable, "5000"))
+	power := labelled(t, existing, fleet.KindCable, key(plan.TypeCable, "5001"))
 	moved := func(in plan.Input) plan.Input { return withExisting(in, existing...) }
 
 	// Nothing applied yet, and everything applied: no Cable names a missing
@@ -64,9 +65,10 @@ func TestUndeliveredReferences(t *testing.T) {
 	// the Device drops it: without reviewed media, neither data Cable is
 	// written. The power cable moves with its Device.
 	unwritten := []plan.CableReference{
-		{Cable: plan.Name(key(plan.TypeCable, "5008"), fleet.KindCable), Device: plan.Name(key(plan.TypeDevice, "1002"), fleet.KindDevice), ComponentID: "interfaces-2020"},
+		{Cable: labelled(t, existing, fleet.KindCable, key(plan.TypeCable, "5008")), Device: labelled(t, existing, fleet.KindDevice, key(plan.TypeDevice, "1002")), ComponentID: "interfaces-2020"},
 		want[0],
 	}
+	sort.Slice(unwritten, func(i, j int) bool { return unwritten[i].Cable < unwritten[j].Cable })
 	in = moved(input(t))
 	in.Mapping.CableMedia = nil
 	p = plan.Build(in)

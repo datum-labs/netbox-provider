@@ -43,7 +43,7 @@ var _ = Describe("BMC endpoint changes", func() {
 			defer mu.Unlock()
 			return logs.String()
 		}
-		deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
+		deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
 
 		reconcileLogged()
 		Expect(recorder.Events).To(BeEmpty(), "a first write is not a change")

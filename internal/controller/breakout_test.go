@@ -21,9 +21,9 @@ import (
 )
 
 var _ = Describe("breakout lanes", func() {
-	deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1009"}, fleet.KindDevice)
-	portCable := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5100"}, fleet.KindCable)
-	laneCable := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5101"}, fleet.KindCable)
+	deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1009"})
+	portCable := testName(fleet.KindCable, plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5100"})
+	laneCable := testName(fleet.KindCable, plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5101"})
 
 	get := func(namespace, kind, name string) *unstructured.Unstructured {
 		obj := &unstructured.Unstructured{}
@@ -349,8 +349,8 @@ var _ = Describe("breakout lanes", func() {
 		}
 	})
 	It("holds a switch whose lane Cable cannot move because its other Device is held", func() {
-		crossCable := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5102"}, fleet.KindCable)
-		heldCable := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5103"}, fleet.KindCable)
+		crossCable := testName(fleet.KindCable, plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5102"})
+		heldCable := testName(fleet.KindCable, plan.SourceKey{Source: testSystem, Type: plan.TypeCable, ID: "5103"})
 		ref := func(id int) map[string]any { return map[string]any{"id": float64(id)} }
 		h := sharedSwitch(func(h *harness) {
 			// A second switch of the same type, V. Lane Ethernet1/4 of the
@@ -468,7 +468,7 @@ var _ = Describe("breakout lanes", func() {
 
 	It("holds a Device whose interim would exceed Fleet's component limit", func() {
 		const ports = 130
-		big := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1011"}, fleet.KindDevice)
+		big := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1011"})
 		ref := func(id int) map[string]any { return map[string]any{"id": float64(id)} }
 		h := sharedSwitch(func(h *harness) {
 			// A device whose type lists every one of its ports. The templates

@@ -23,7 +23,7 @@ import (
 const statusWriter = "example-bmc-discovery"
 
 var _ = Describe("Device status another writer owns", func() {
-	deviceName := plan.Name(plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"}, fleet.KindDevice)
+	deviceName := testName(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1000"})
 
 	get := func(h *harness) *unstructured.Unstructured {
 		obj := &unstructured.Unstructured{}

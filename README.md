@@ -77,7 +77,11 @@ inventory schema it is pinned to ([test/fleet](test/fleet/README.md)); run it
 against that Fleet release. No other branch publishes.
 
 Records carry only physical facts; the link to NetBox is in this controller's
-labels and annotations. A Device records its NetBox serial only when the
+labels and annotations. Each record is named, as Fleet names inventory, with a
+random ID such as `k7m2x9q4ab`, reserved in the source's status before it is
+created, and found again by its labels; see
+[Record names](docs/architecture/design.md#record-names). A Device carries no
+display name; its DeviceClaim carries the NetBox name. A Device records its NetBox serial only when the
 mapping says it is a chassis serial. Otherwise it is recorded with Fleet's
 unidentified marker (datum-cloud/fleet#110), so it can be cabled but never
 enrolled as capacity. A provider-hosted server, whose serial is a provider host
@@ -144,8 +148,9 @@ into `bin/`.
 | Tests | What they prove |
 | --- | --- |
 | `internal/netbox` | GET-only reads, path prefixes, auth schemes, pagination safety, scope-filter preservation, count and ID consistency, byte, page and record limits, redirects, cancellation, no partial results, no response bodies in errors, field allowlisting, stable digests |
-| `internal/plan` | Facility mapping, location precedence, serial meanings, placement scopes, stable names, unchanged records, quarantines for name conflicts, differing records, duplicate sources and identity collisions, dependency blocking, retention of omitted sources |
-| `internal/controller` (envtest) | Generated records pass the vendored Fleet CRD admission; this controller's CRD validation; observe-only default; opt-in create then no-op; existing-name rejection; identity quarantine; no deletion on omission; NetBox and Fleet failures as Unknown; token Secret handling; manager wiring |
+| `internal/plan` | Facility mapping, location precedence, serial meanings, placement scopes, random names found by labels, reserved, bounded and never minted twice, Devices without display names, unchanged records, quarantines for name conflicts, differing records, duplicate sources and identity collisions, dependency blocking, retention of omitted sources |
+| `internal/controller` (envtest) | Generated records pass the vendored Fleet CRD admission; this controller's CRD validation; observe-only default; opt-in create then no-op; names reserved before any write and reused after a lost create, on both write paths; existing-name rejection; identity quarantine; no deletion on omission; NetBox and Fleet failures as Unknown; token Secret handling; manager wiring |
+| `internal/fleet` | The inventory ID format: length, alphabet, leading letter, uniform draws |
 | `cmd/.../cmd`, `internal/config` | The template's instrumentation adoption test; operator config defaults |
 
 The envtest suite installs this repository's CRDs and the
