@@ -46,6 +46,13 @@ const (
 	// InventorySizeUUIDCompletionProjectSchema is InventorySizeProjectSchema
 	// with the Device UUID completion patch.
 	InventorySizeUUIDCompletionProjectSchema = "5141dc927f688b34a0d53a82c9905dec64a5fa2e1d7834d46c2e7d691ba3375a"
+	// ZeroUSideProjectSchema is Fleet main at 7ee66c1b, the merge of
+	// datum-cloud/fleet#851: a Device's reported placement names the side of
+	// the rack zero-U equipment hangs on, in place of a free-text mount.
+	ZeroUSideProjectSchema = "4fd2107d5fc2fe320795f5ee2d82645c62a9d585ddd9cdec4ec3d592385c8821"
+	// ZeroUSideUUIDCompletionProjectSchema is ZeroUSideProjectSchema with the
+	// Device UUID completion patch.
+	ZeroUSideUUIDCompletionProjectSchema = "867ff396f661654aa35800e3161a730c25de7bf8fa0052e8fbcdc1f27c14741f"
 )
 
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
@@ -65,6 +72,8 @@ var reviewedPins = map[string][2]string{
 	ClaimModelUUIDCompletionProjectSchema:    {"2297e083cee0c6f8f34f848d84a5caf9f3e7bab6c480cbad75fc29eefcf39c5b", kubernetesMetadata},
 	InventorySizeProjectSchema:               {"044249b5fa263d5c77fbe2562543888ce19682cd536abd0b1472692dab70a67f", kubernetesMetadata},
 	InventorySizeUUIDCompletionProjectSchema: {"b7603e1c7573248eb92e540a8fe8556f49530172080619008c58062a7fb00d54", kubernetesMetadata},
+	ZeroUSideProjectSchema:                   {"43d5d5926b0105d19ec0124049e8871659895f31ac727cceb9b2e6eb51f24d58", kubernetesMetadata},
+	ZeroUSideUUIDCompletionProjectSchema:     {"ae7392afa0620947b1c047e7414d534a2a7d2b60d82aebfc52ff5218409884a6", kubernetesMetadata},
 }
 
 type ProjectSchema struct {
