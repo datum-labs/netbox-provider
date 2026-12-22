@@ -30,6 +30,7 @@ var manifests = map[string][2]string{
 	"v0.0.4":         {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
 	"claim-model":    {"../crds/fleet.datumapis.com.yaml", "559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414"},
 	"inventory-size": {"fleet-main-4ab56c78.yaml", "58e247d3f12b97fcdcd2f79463ce8fa8bb359ef8756fbbbae307ddb82e5bfd12"},
+	"zero-u-side":    {"fleet-main-7ee66c1b.yaml", "bf0cd1b23a3ea8884f7ed785ee8e4fb9abc4b271be52ea90c223bf4c5828bfe0"},
 }
 
 const uuidCompletionPath = "device-uuid-completion.patch.json"
@@ -111,7 +112,7 @@ func uuidCompletionPatch() jsonpatch.Patch {
 }
 
 func main() {
-	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model or inventory-size")
+	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model, inventory-size or zero-u-side")
 	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
 	digests := flag.Bool("digests", false, "print the document's combined, inventory and metadata digests instead of the document")
 	crds := flag.String("crds", "", "print the digests of the document Fleet serves for this file of CustomResourceDefinitions, patches already applied")
