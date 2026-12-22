@@ -85,9 +85,8 @@ the same as the release's.
 The publisher also builds DeviceClaim, which no pin covers. A source in
 `Create` mode writes nothing until the DeviceClaim Fleet serves has
 `deviceTypeRef` and no `expectedIdentity`. The release documents fail that
-check and the `claim-model`, `inventory-size` and `zero-u-side` documents pass it, which
-`TestQualification`
-asserts for each pin.
+check and the `claim-model`, `inventory-size` and `zero-u-side` documents pass
+it, which `TestQualification` asserts for each pin.
 
 | Manifest | Source | Combined pin (unpatched) | Combined pin (UUID completion) |
 | --- | --- | --- | --- |
