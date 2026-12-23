@@ -85,7 +85,7 @@ the same as the release's.
 The publisher also builds DeviceClaim, which no pin covers. A source in
 `Create` mode writes nothing until the DeviceClaim Fleet serves has
 `deviceTypeRef` and no `expectedIdentity`. The release documents fail that
-check and the `claim-model`, `inventory-size` and `zero-u-side` documents pass
+check and the `claim-model`, `inventory-size`, `zero-u-side` and `raid-drive` documents pass
 it, which `TestQualification` asserts for each pin.
 
 | Manifest | Source | Combined pin (unpatched) | Combined pin (UUID completion) |
@@ -93,6 +93,7 @@ it, which `TestQualification` asserts for each pin.
 | `claim-model`: [the vendored fixture](crds/fleet.datumapis.com.yaml) | Fleet v0.0.17, `8ff96af1`, the merge of datum-cloud/fleet#682. A Device names its function, and its status records drives that are absent and the last BMC credential sent. `main` at `f8698013`, just before the merge, serves the same three components | `ClaimModelProjectSchema` `e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8` | `ClaimModelUUIDCompletionProjectSchema` `7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8` |
 | `inventory-size`: [the manifest](openapi/fleet-main-4ab56c78.yaml) | Fleet `main` at `4ab56c78`, after datum-cloud/fleet#674. Device status also records a System's processors and memory. The importer writes neither | `InventorySizeProjectSchema` `10fd4642a762ec047011ae209a5f8a2e71b17292c408fd5b82482a6dd5a4887e` | `InventorySizeUUIDCompletionProjectSchema` `5141dc927f688b34a0d53a82c9905dec64a5fa2e1d7834d46c2e7d691ba3375a` |
 | `zero-u-side`: [the manifest](openapi/fleet-main-7ee66c1b.yaml) | Fleet `main` at `7ee66c1b`, the merge of datum-cloud/fleet#851. A Device's reported placement names a rack `side` in place of a free-text `mount`, and a DeviceClaim's `ZeroU` scope replaces `NonRackUnitMount`. The importer writes none of them | `ZeroUSideProjectSchema` `4fd2107d5fc2fe320795f5ee2d82645c62a9d585ddd9cdec4ec3d592385c8821` | `ZeroUSideUUIDCompletionProjectSchema` `867ff396f661654aa35800e3161a730c25de7bf8fa0052e8fbcdc1f27c14741f` |
+| `raid-drive`: [the manifest](openapi/fleet-main-fa212a15.yaml) | Fleet v0.1.9, `main` at `fa212a15`, the merge of datum-cloud/fleet#884. A drive in a Device's reported storage can be marked `behindRAIDController`, hidden from the host until a RAID volume exists. The importer writes no Device status | `RAIDDriveProjectSchema` `b7dcc6f1e0bb8688249459e5efc1b29cc25428f25cddfba1297f1de907594d42` | `RAIDDriveUUIDCompletionProjectSchema` `d0868f9fc10e5cbb9c6062cf456b4bce4f187587a7448cc61cf6433609f3de0d` |
 
 `internal/fleet/project_schema.go` keeps every pin with its inventory and
 metadata subset digests. The publisher builds any manifest with
