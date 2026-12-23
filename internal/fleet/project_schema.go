@@ -53,6 +53,13 @@ const (
 	// ZeroUSideUUIDCompletionProjectSchema is ZeroUSideProjectSchema with the
 	// Device UUID completion patch.
 	ZeroUSideUUIDCompletionProjectSchema = "867ff396f661654aa35800e3161a730c25de7bf8fa0052e8fbcdc1f27c14741f"
+	// RAIDDriveProjectSchema is Fleet v0.1.9, main at fa212a15, the merge of
+	// datum-cloud/fleet#884: a drive in a Device's reported storage can be
+	// marked as hidden from the host behind a RAID controller.
+	RAIDDriveProjectSchema = "b7dcc6f1e0bb8688249459e5efc1b29cc25428f25cddfba1297f1de907594d42"
+	// RAIDDriveUUIDCompletionProjectSchema is RAIDDriveProjectSchema with the
+	// Device UUID completion patch.
+	RAIDDriveUUIDCompletionProjectSchema = "d0868f9fc10e5cbb9c6062cf456b4bce4f187587a7448cc61cf6433609f3de0d"
 )
 
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
@@ -74,6 +81,8 @@ var reviewedPins = map[string][2]string{
 	InventorySizeUUIDCompletionProjectSchema: {"b7603e1c7573248eb92e540a8fe8556f49530172080619008c58062a7fb00d54", kubernetesMetadata},
 	ZeroUSideProjectSchema:                   {"43d5d5926b0105d19ec0124049e8871659895f31ac727cceb9b2e6eb51f24d58", kubernetesMetadata},
 	ZeroUSideUUIDCompletionProjectSchema:     {"ae7392afa0620947b1c047e7414d534a2a7d2b60d82aebfc52ff5218409884a6", kubernetesMetadata},
+	RAIDDriveProjectSchema:                   {"a5caccc0a64a2483d1ea7e6d09442317b271091c64aa760453b451c73a36da90", kubernetesMetadata},
+	RAIDDriveUUIDCompletionProjectSchema:     {"50d5e79dcea4634fe2b3ef735ad42e9958a75d415225cac1162bbdd634a28171", kubernetesMetadata},
 }
 
 type ProjectSchema struct {
