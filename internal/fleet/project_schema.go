@@ -60,6 +60,13 @@ const (
 	// RAIDDriveUUIDCompletionProjectSchema is RAIDDriveProjectSchema with the
 	// Device UUID completion patch.
 	RAIDDriveUUIDCompletionProjectSchema = "d0868f9fc10e5cbb9c6062cf456b4bce4f187587a7448cc61cf6433609f3de0d"
+	// ExternalWorkloadProjectSchema is datum-cloud/fleet#954 at 35589b92,
+	// before its merge: a Device can record a workload Fleet did not install,
+	// which Fleet then protects.
+	ExternalWorkloadProjectSchema = "040918a4c91a30da727e5ff3b92ed8ba75c5fb2f7a02a438ec371545cbbb4d13"
+	// ExternalWorkloadUUIDCompletionProjectSchema is
+	// ExternalWorkloadProjectSchema with the Device UUID completion patch.
+	ExternalWorkloadUUIDCompletionProjectSchema = "d4a0c28cd4d1ff3aad35cf2f1b8cf91a36edf9a564c0557a0e651acf3f001527"
 )
 
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
@@ -72,17 +79,19 @@ const kubernetesMetadata = "af3230fdcd460d542a2a300e92e8bc110de9c7fd9f4339144500
 // reviewedPins maps each reviewed combined pin to the digests of its
 // inventory and metadata subsets, which only name what differs on a mismatch.
 var reviewedPins = map[string][2]string{
-	ReviewedProjectSchema:                    {"e86fc89967569bad74abe64e2495eded308c829b5de773a8f868d3d215432948", kubernetesMetadata},
-	UUIDCompletionProjectSchema:              {"6a0ef525f16ec14a5c49082bd341ea830531654889e5560f3f1912edc3fe96b1", kubernetesMetadata},
-	CandidateProjectSchema:                   {"a8662cd1dbfff5200a56bb0e767dbba4abc4c281d3ad4ac9efa9c52434c87f83", "d4fd2de6016efb40df449cecf179650df36bcbe42e6f958c3d05e5ea981dedea"},
-	ClaimModelProjectSchema:                  {"5c7928d5386db4fa0cf4d54053c0d98f2acc3102d07245fcd43bbc26320f57eb", kubernetesMetadata},
-	ClaimModelUUIDCompletionProjectSchema:    {"2297e083cee0c6f8f34f848d84a5caf9f3e7bab6c480cbad75fc29eefcf39c5b", kubernetesMetadata},
-	InventorySizeProjectSchema:               {"044249b5fa263d5c77fbe2562543888ce19682cd536abd0b1472692dab70a67f", kubernetesMetadata},
-	InventorySizeUUIDCompletionProjectSchema: {"b7603e1c7573248eb92e540a8fe8556f49530172080619008c58062a7fb00d54", kubernetesMetadata},
-	ZeroUSideProjectSchema:                   {"43d5d5926b0105d19ec0124049e8871659895f31ac727cceb9b2e6eb51f24d58", kubernetesMetadata},
-	ZeroUSideUUIDCompletionProjectSchema:     {"ae7392afa0620947b1c047e7414d534a2a7d2b60d82aebfc52ff5218409884a6", kubernetesMetadata},
-	RAIDDriveProjectSchema:                   {"a5caccc0a64a2483d1ea7e6d09442317b271091c64aa760453b451c73a36da90", kubernetesMetadata},
-	RAIDDriveUUIDCompletionProjectSchema:     {"50d5e79dcea4634fe2b3ef735ad42e9958a75d415225cac1162bbdd634a28171", kubernetesMetadata},
+	ReviewedProjectSchema:                       {"e86fc89967569bad74abe64e2495eded308c829b5de773a8f868d3d215432948", kubernetesMetadata},
+	UUIDCompletionProjectSchema:                 {"6a0ef525f16ec14a5c49082bd341ea830531654889e5560f3f1912edc3fe96b1", kubernetesMetadata},
+	CandidateProjectSchema:                      {"a8662cd1dbfff5200a56bb0e767dbba4abc4c281d3ad4ac9efa9c52434c87f83", "d4fd2de6016efb40df449cecf179650df36bcbe42e6f958c3d05e5ea981dedea"},
+	ClaimModelProjectSchema:                     {"5c7928d5386db4fa0cf4d54053c0d98f2acc3102d07245fcd43bbc26320f57eb", kubernetesMetadata},
+	ClaimModelUUIDCompletionProjectSchema:       {"2297e083cee0c6f8f34f848d84a5caf9f3e7bab6c480cbad75fc29eefcf39c5b", kubernetesMetadata},
+	InventorySizeProjectSchema:                  {"044249b5fa263d5c77fbe2562543888ce19682cd536abd0b1472692dab70a67f", kubernetesMetadata},
+	InventorySizeUUIDCompletionProjectSchema:    {"b7603e1c7573248eb92e540a8fe8556f49530172080619008c58062a7fb00d54", kubernetesMetadata},
+	ZeroUSideProjectSchema:                      {"43d5d5926b0105d19ec0124049e8871659895f31ac727cceb9b2e6eb51f24d58", kubernetesMetadata},
+	ZeroUSideUUIDCompletionProjectSchema:        {"ae7392afa0620947b1c047e7414d534a2a7d2b60d82aebfc52ff5218409884a6", kubernetesMetadata},
+	RAIDDriveProjectSchema:                      {"a5caccc0a64a2483d1ea7e6d09442317b271091c64aa760453b451c73a36da90", kubernetesMetadata},
+	RAIDDriveUUIDCompletionProjectSchema:        {"50d5e79dcea4634fe2b3ef735ad42e9958a75d415225cac1162bbdd634a28171", kubernetesMetadata},
+	ExternalWorkloadProjectSchema:               {"f2c95b78fe10665138540536fdeb4747c8fb72e041347fb59b6e712f918eba23", kubernetesMetadata},
+	ExternalWorkloadUUIDCompletionProjectSchema: {"91e6573f442e88992010676d624849c406fd1e1de6115299ee8c816e927228fd", kubernetesMetadata},
 }
 
 type ProjectSchema struct {
