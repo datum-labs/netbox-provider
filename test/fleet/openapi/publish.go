@@ -27,11 +27,12 @@ import (
 // manifests are the reviewed Fleet inventory manifests, by name, with their
 // SHA-256. test/fleet/README.md records where each came from.
 var manifests = map[string][2]string{
-	"v0.0.4":         {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
-	"claim-model":    {"../crds/fleet.datumapis.com.yaml", "559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414"},
-	"inventory-size": {"fleet-main-4ab56c78.yaml", "58e247d3f12b97fcdcd2f79463ce8fa8bb359ef8756fbbbae307ddb82e5bfd12"},
-	"zero-u-side":    {"fleet-main-7ee66c1b.yaml", "bf0cd1b23a3ea8884f7ed785ee8e4fb9abc4b271be52ea90c223bf4c5828bfe0"},
-	"raid-drive":     {"fleet-main-fa212a15.yaml", "77f485d4b29caeaef10b5048bde4493254d75dc0e62045e48de41524f3cb8404"},
+	"v0.0.4":            {"fleet-v0.0.4.yaml", "e513be4600bdb69bdbcd25ed46851e1822b10278dd3de63da3e79951c5695846"},
+	"claim-model":       {"../crds/fleet.datumapis.com.yaml", "559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414"},
+	"inventory-size":    {"fleet-main-4ab56c78.yaml", "58e247d3f12b97fcdcd2f79463ce8fa8bb359ef8756fbbbae307ddb82e5bfd12"},
+	"zero-u-side":       {"fleet-main-7ee66c1b.yaml", "bf0cd1b23a3ea8884f7ed785ee8e4fb9abc4b271be52ea90c223bf4c5828bfe0"},
+	"raid-drive":        {"fleet-main-fa212a15.yaml", "77f485d4b29caeaef10b5048bde4493254d75dc0e62045e48de41524f3cb8404"},
+	"external-workload": {"fleet-pr-954-35589b92.yaml", "d03794eed41639aaf4740420f94a9320b383a5f06fad30ee0940c4fb4609b04e"},
 }
 
 const uuidCompletionPath = "device-uuid-completion.patch.json"
@@ -113,7 +114,7 @@ func uuidCompletionPatch() jsonpatch.Patch {
 }
 
 func main() {
-	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model, inventory-size, zero-u-side or raid-drive")
+	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model, inventory-size, zero-u-side, raid-drive or external-workload")
 	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
 	digests := flag.Bool("digests", false, "print the document's combined, inventory and metadata digests instead of the document")
 	crds := flag.String("crds", "", "print the digests of the document Fleet serves for this file of CustomResourceDefinitions, patches already applied")
