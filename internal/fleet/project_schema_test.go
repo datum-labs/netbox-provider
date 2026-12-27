@@ -160,6 +160,8 @@ var acceptedPins = []string{
 	"867ff396f661654aa35800e3161a730c25de7bf8fa0052e8fbcdc1f27c14741f",
 	"b7dcc6f1e0bb8688249459e5efc1b29cc25428f25cddfba1297f1de907594d42",
 	"d0868f9fc10e5cbb9c6062cf456b4bce4f187587a7448cc61cf6433609f3de0d",
+	"040918a4c91a30da727e5ff3b92ed8ba75c5fb2f7a02a438ec371545cbbb4d13",
+	"d4a0c28cd4d1ff3aad35cf2f1b8cf91a36edf9a564c0557a0e651acf3f001527",
 }
 
 func TestReviewedPinsStayAccepted(t *testing.T) {

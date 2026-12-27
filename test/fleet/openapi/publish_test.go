@@ -32,6 +32,8 @@ var pins = []struct {
 	{fleet.ZeroUSideUUIDCompletionProjectSchema, "zero-u-side", true},
 	{fleet.RAIDDriveProjectSchema, "raid-drive", false},
 	{fleet.RAIDDriveUUIDCompletionProjectSchema, "raid-drive", true},
+	{fleet.ExternalWorkloadProjectSchema, "external-workload", false},
+	{fleet.ExternalWorkloadUUIDCompletionProjectSchema, "external-workload", true},
 }
 
 // claimModel lists the pins whose document serves a DeviceClaim that names
@@ -42,6 +44,7 @@ var claimModel = map[string]bool{
 	fleet.InventorySizeProjectSchema: true, fleet.InventorySizeUUIDCompletionProjectSchema: true,
 	fleet.ZeroUSideProjectSchema: true, fleet.ZeroUSideUUIDCompletionProjectSchema: true,
 	fleet.RAIDDriveProjectSchema: true, fleet.RAIDDriveUUIDCompletionProjectSchema: true,
+	fleet.ExternalWorkloadProjectSchema: true, fleet.ExternalWorkloadUUIDCompletionProjectSchema: true,
 }
 
 // Each document qualifies under its own pin and no other.
