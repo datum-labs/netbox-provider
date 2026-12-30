@@ -157,8 +157,8 @@ type Input struct {
 	// plan mints for creates. A create beyond it is deferred.
 	ReservationLimit int
 	// DeviceAddresses says Fleet serves Device.spec.addresses. Without it no
-	// addresses are planned: Fleet would prune a field it does not serve, so
-	// the Device would differ from its plan on every pass.
+	// addresses are planned: Fleet refuses an apply that sets a field it does
+	// not serve, so the server's Device would not be written at all.
 	DeviceAddresses bool
 }
 

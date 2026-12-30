@@ -60,7 +60,7 @@ var MapLists = map[string]map[string][]string{
 	KindPowerFeed:   {"spec.terminations": {"id"}},
 	KindDeviceType:  {"spec.componentTemplates": {"id"}, "spec.faceplate.banks": {"id"}},
 	KindDeviceClaim: {"spec.cableRefs": {"name"}},
-	KindDevice:      {"spec.components": {"id"}, "spec.interfaces": {"name"}},
+	KindDevice:      {"spec.addresses": {"address"}, "spec.components": {"id"}, "spec.interfaces": {"name"}},
 	KindCable:       {"spec.lanes": {"id"}},
 }
 

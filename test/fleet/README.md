@@ -8,14 +8,20 @@ stays the owner of the schema.
 | Field | Value |
 | --- | --- |
 | Source repository | `datum-cloud/fleet` |
-| Fleet commit | `8ff96af1dde369519d1e9a6169f38cffc9eb8627` on `main`, the merge of [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682), not yet in a release tag |
-| Last commit touching the file | `8ff96af1dde369519d1e9a6169f38cffc9eb8627` |
-| sha256 | `559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414` |
+| Fleet commit | `014d231edec4be6550abc4be0ab5437675de0a8b` on `main`, the merge of [datum-cloud/fleet#1114](https://github.com/datum-cloud/fleet/pull/1114), not yet in a release tag |
+| Last commit touching the file | `3a4d34168d0aaf81d3f86cafbdf783c1484d0dd8` |
+| Git blob | `b342201f824c4a5f304911208b6fa86a94f8e640` |
+| sha256 | `a9124251bb3ccd6bdf0ae964308247daf6fcaa73e3c80f2c989d5e82e078d377` |
 
-This is the first schema in which a DeviceClaim names its DeviceType in
-`deviceTypeRef` and its serial in `expectedSerial`; earlier releases require
-`expectedIdentity` instead. Fleet's admission check that the DeviceType exists
-is a webhook, which envtest does not run.
+This is the first schema in which a Device lists its host addresses in
+`spec.addresses`, which this controller writes. A DeviceClaim names its
+DeviceType in `deviceTypeRef` and its serial in `expectedSerial`, as since
+datum-cloud/fleet#682; earlier releases require `expectedIdentity` instead.
+Fleet's admission check that the DeviceType exists is a webhook, which envtest
+does not run. The same file is vendored as
+[`openapi/fleet-main-014d231e.yaml`](openapi/fleet-main-014d231e.yaml), the
+`host-addresses` manifest below, so the pins built from it stay put when this
+fixture is next re-vendored.
 
 `openapi/fleet-v0.0.4.yaml` is the same file from Fleet release
 [`v0.0.4`](https://github.com/datum-cloud/fleet/releases/tag/v0.0.4)
@@ -85,16 +91,20 @@ the same as the release's.
 The publisher also builds DeviceClaim, which no pin covers. A source in
 `Create` mode writes nothing until the DeviceClaim Fleet serves has
 `deviceTypeRef` and no `expectedIdentity`. The release documents fail that
-check and the `claim-model`, `inventory-size`, `zero-u-side`, `raid-drive` and `external-workload`
+check and the `claim-model`, `inventory-size`, `zero-u-side`, `raid-drive`, `external-workload` and `host-addresses`
 documents pass it, which `TestQualification` asserts for each pin.
+`TestQualification` also asserts that only the `host-addresses` documents
+serve the Device `spec.addresses` this controller writes, so only under their
+pins are addresses planned.
 
 | Manifest | Source | Combined pin (unpatched) | Combined pin (UUID completion) |
 | --- | --- | --- | --- |
-| `claim-model`: [the vendored fixture](crds/fleet.datumapis.com.yaml) | Fleet v0.0.17, `8ff96af1`, the merge of datum-cloud/fleet#682. A Device names its function, and its status records drives that are absent and the last BMC credential sent. `main` at `f8698013`, just before the merge, serves the same three components | `ClaimModelProjectSchema` `e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8` | `ClaimModelUUIDCompletionProjectSchema` `7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8` |
+| `claim-model`: [the manifest](openapi/fleet-main-8ff96af1.yaml) | Fleet v0.0.17, `8ff96af1`, the merge of datum-cloud/fleet#682, sha256 `559bc0f7d5841f83f79fa7aedf28db68990f44170c6f62a1735128a743297414`, the envtest fixture until datum-cloud/fleet#1114. A Device names its function, and its status records drives that are absent and the last BMC credential sent. `main` at `f8698013`, just before the merge, serves the same three components | `ClaimModelProjectSchema` `e894c17b9ce65c87099661985fa277453432dad954f5070e7441f51aa81a38f8` | `ClaimModelUUIDCompletionProjectSchema` `7516818ee8b018d263464559830a0090ce4f9687f4f866586549b9091470b4d8` |
 | `inventory-size`: [the manifest](openapi/fleet-main-4ab56c78.yaml) | Fleet `main` at `4ab56c78`, after datum-cloud/fleet#674. Device status also records a System's processors and memory. The importer writes neither | `InventorySizeProjectSchema` `10fd4642a762ec047011ae209a5f8a2e71b17292c408fd5b82482a6dd5a4887e` | `InventorySizeUUIDCompletionProjectSchema` `5141dc927f688b34a0d53a82c9905dec64a5fa2e1d7834d46c2e7d691ba3375a` |
 | `zero-u-side`: [the manifest](openapi/fleet-main-7ee66c1b.yaml) | Fleet `main` at `7ee66c1b`, the merge of datum-cloud/fleet#851. A Device's reported placement names a rack `side` in place of a free-text `mount`, and a DeviceClaim's `ZeroU` scope replaces `NonRackUnitMount`. The importer writes none of them | `ZeroUSideProjectSchema` `4fd2107d5fc2fe320795f5ee2d82645c62a9d585ddd9cdec4ec3d592385c8821` | `ZeroUSideUUIDCompletionProjectSchema` `867ff396f661654aa35800e3161a730c25de7bf8fa0052e8fbcdc1f27c14741f` |
 | `raid-drive`: [the manifest](openapi/fleet-main-fa212a15.yaml) | Fleet v0.1.9, `main` at `fa212a15`, the merge of datum-cloud/fleet#884. A drive in a Device's reported storage can be marked `behindRAIDController`, hidden from the host until a RAID volume exists. The importer writes no Device status. The manifest also gives a DeviceType a display-only `hardware` field, which no pin covers and the importer does not write | `RAIDDriveProjectSchema` `b7dcc6f1e0bb8688249459e5efc1b29cc25428f25cddfba1297f1de907594d42` | `RAIDDriveUUIDCompletionProjectSchema` `d0868f9fc10e5cbb9c6062cf456b4bce4f187587a7448cc61cf6433609f3de0d` |
 | `external-workload`: [the manifest](openapi/fleet-pr-954-35589b92.yaml) | datum-cloud/fleet#954 at `35589b92`, not merged. Staff can record on a Device a workload Fleet did not install, and Fleet then protects that server. The importer does not write the field, and an import keeps what staff recorded. If the merged manifest differs, replace this row and its pins before a release | `ExternalWorkloadProjectSchema` `040918a4c91a30da727e5ff3b92ed8ba75c5fb2f7a02a438ec371545cbbb4d13` | `ExternalWorkloadUUIDCompletionProjectSchema` `d4a0c28cd4d1ff3aad35cf2f1b8cf91a36edf9a564c0557a0e651acf3f001527` |
+| `host-addresses`: [the manifest](openapi/fleet-main-014d231e.yaml) | Fleet `main` at `014d231e`, the merge of datum-cloud/fleet#1114, the same file as the vendored fixture. A Device's spec lists its host addresses, which the importer writes once Fleet serves them. Device status also records a power-only read and a boot override, from datum-cloud/fleet#1059, which no earlier pin covers and the importer does not write | `HostAddressesProjectSchema` `1c7af6508021e69a9d341d49dd270982b587d9447a6023ec36887fd4bd42d625` | `HostAddressesUUIDCompletionProjectSchema` `482fae4f349f9d95ef34b6705533bc71098ca0f0083827deb6ff349432d6a82e` |
 
 `internal/fleet/project_schema.go` keeps every pin with its inventory and
 metadata subset digests. The publisher builds any manifest with

@@ -34,6 +34,8 @@ var pins = []struct {
 	{fleet.RAIDDriveUUIDCompletionProjectSchema, "raid-drive", true},
 	{fleet.ExternalWorkloadProjectSchema, "external-workload", false},
 	{fleet.ExternalWorkloadUUIDCompletionProjectSchema, "external-workload", true},
+	{fleet.HostAddressesProjectSchema, "host-addresses", false},
+	{fleet.HostAddressesUUIDCompletionProjectSchema, "host-addresses", true},
 }
 
 // claimModel lists the pins whose document serves a DeviceClaim that names
@@ -45,6 +47,13 @@ var claimModel = map[string]bool{
 	fleet.ZeroUSideProjectSchema: true, fleet.ZeroUSideUUIDCompletionProjectSchema: true,
 	fleet.RAIDDriveProjectSchema: true, fleet.RAIDDriveUUIDCompletionProjectSchema: true,
 	fleet.ExternalWorkloadProjectSchema: true, fleet.ExternalWorkloadUUIDCompletionProjectSchema: true,
+	fleet.HostAddressesProjectSchema: true, fleet.HostAddressesUUIDCompletionProjectSchema: true,
+}
+
+// hostAddresses lists the pins whose document serves Device.spec.addresses.
+// Addresses are planned only under these.
+var hostAddresses = map[string]bool{
+	fleet.HostAddressesProjectSchema: true, fleet.HostAddressesUUIDCompletionProjectSchema: true,
 }
 
 // Each document qualifies under its own pin and no other.
@@ -88,9 +97,16 @@ func TestProjectSchemaDigests(t *testing.T) {
 }
 
 // Addresses are planned only for a Device spec whose addresses have every
-// field this controller writes. The document is edited in memory only; no
-// reviewed Fleet manifest has the field yet.
+// field this controller writes. The reviewed manifests are read as they are;
+// the partial lists are edited in memory only.
 func TestDeviceAddressesInDocument(t *testing.T) {
+	reviewed, err := json.Marshal(publishedSchema("host-addresses", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if served, err := fleet.DeviceAddressesInDocument(reviewed); err != nil || !served {
+		t.Fatalf("the reviewed Device with addresses: %v %v", served, err)
+	}
 	data, err := json.Marshal(publishedSchema("external-workload", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -209,8 +225,7 @@ func testQualification(t *testing.T, document *spec3.OpenAPI, accepted string, o
 	if want := claimModel[accepted]; (want && claimErr != nil) || (!want && !errors.Is(claimErr, fleet.ErrClaimSchemaPredatesModel)) {
 		t.Fatalf("claim schema: %v", claimErr)
 	}
-	// No reviewed Device has addresses, so none is planned under any pin.
-	if addresses, err := reader.CheckWriteSchema(t.Context()); addresses || (err == nil) != (claimErr == nil) || err != nil && err.Error() != claimErr.Error() {
+	if addresses, err := reader.CheckWriteSchema(t.Context()); addresses != hostAddresses[accepted] || (err == nil) != (claimErr == nil) || err != nil && err.Error() != claimErr.Error() {
 		t.Fatalf("write schema: addresses %v, %v; claim schema: %v", addresses, err, claimErr)
 	}
 	for _, other := range others {

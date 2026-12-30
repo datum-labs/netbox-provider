@@ -912,7 +912,7 @@ fixed budget.
 | A create that lands on another writer's record is undone | The controller releases its fields at once; a failed release is recorded in `status.pendingReleases`, retried on every Create-mode reconcile, and its record stays `Quarantined/NameConflict` with `Ready=Unknown` until the release succeeds | `releases every field it applied to a record another writer created, and adopts nothing`, `retries a failed release on later reconciles and holds the record until it succeeds` |
 | Status is never written and never drift | Applies never carry `status` and go only to the main resource; drift compares only spec and labels | `is kept byte for byte, and is not drift, on a no-op reconcile`, `is kept byte for byte when the Device's spec is updated`, `is kept byte for byte when a create lands on a Device another writer made`, `TestStatusAnotherWriterOwnsIsNeverDrift` |
 | Expected MACs are never ambiguous or invented | Only NetBox's MAC on a physical interface, normalized; an invalid, oversized or repeated MAC is left empty and noted | `TestExpectedMACs`, `TestMoreMACsThanFleetAllowsWritesNone`, `TestExpectedMACsFollowNetBox`, `TestInterfaceMACPrefersThePrimaryMACAddress`, `are written in Fleet's form, and a MAC NetBox records twice is removed from both interfaces` |
-| Host addresses are a server's own and never silently cut | Only active addresses on a server's interfaces, never the out-of-band IP or a BMC interface's, in canonical CIDR form; an invalid or repeated address is left out and noted; more than Fleet's 32 writes none; nothing is planned until Fleet serves the field; a change is an update | `TestHostAddresses`, `TestMoreHostAddressesThanFleetAllowsWritesNone`, `TestNoHostAddressesUntilFleetServesThem`, `TestHostAddressesFollowNetBox`, `TestSnapshotReadsActiveHostAddressesOfNamedRoles`, `TestDeviceAddressesInDocument`, `are not written to a Fleet that does not serve them, and nothing churns` |
+| Host addresses are a server's own and never silently cut | Only active addresses on a server's interfaces, never the out-of-band IP or a BMC interface's, in canonical CIDR form; an invalid or repeated address is left out and noted; more than Fleet's 32 writes none; nothing is planned until Fleet serves the field; a change is an update | `TestHostAddresses`, `TestMoreHostAddressesThanFleetAllowsWritesNone`, `TestNoHostAddressesUntilFleetServesThem`, `TestHostAddressesFollowNetBox`, `TestSnapshotReadsActiveHostAddressesOfNamedRoles`, `TestDeviceAddressesInDocument`, `are written to a Fleet that serves them, which admits them as written`, `are not written to a Fleet that does not serve them, and are written once it does` |
 | Credential custom fields never cross | Custom fields are not decoded; nothing logs raw records | `never reach the snapshot, its digest input, the plan, Fleet, status or logs`, `TestSnapshotAllowlistsFieldsAndIsStable` |
 | No two Devices share a BMC endpoint | A planned endpoint equal to another planned or existing Device's, from any writer, quarantines it | `TestDevicesNeverShareABMCEndpoint` |
 | Records not written by this controller are never adopted | A record without matching correlation labels is never correlated, even with an identical spec; a new name never equals its name, and a reserved name it took is `Quarantined/NameConflict`, with Flux labels named in the message | `never adopts an identical record that lacks this controller's labels`, `rejects an existing name from another writer`, `TestSameNameWithoutOurLabelsIsNeverAdopted` |
@@ -1009,11 +1009,12 @@ leaving `active` in NetBox updates the Device and never quarantines it.
 - **Only once Fleet serves the field.** Every reconcile reads the schema Fleet
   serves, the same read as the DeviceClaim check, and plans addresses only
   when the Device spec there has `addresses` with every field written. A
-  Fleet without it would prune the field, and the Device would differ from
-  its plan on every pass. A source in `Observe` mode that cannot read the
-  schema previews without addresses; one in `Create` mode holds, as it does
-  for the claim check. The physical profile's Device schema pins are separate
-  and cover no Fleet that serves the field yet.
+  Fleet without it refuses a server-side apply that sets the field, so the
+  server's Device would not be written at all. A source in `Observe` mode
+  that cannot read the schema previews without addresses; one in `Create`
+  mode holds, as it does for the claim check. The physical profile's Device
+  schema pins are separate; the `host-addresses` pins cover Fleet with the
+  field, from datum-cloud/fleet#1114 on.
 - **Only active addresses are retained.** A host address in any other status
   is dropped at read, so a change among those statuses does not move the
   snapshot digest. A source that lists no `bmc.roleSlugs` reads no host
