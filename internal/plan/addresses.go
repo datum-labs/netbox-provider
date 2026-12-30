@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -15,55 +16,99 @@ import (
 	"go.miloapis.com/netbox-provider/internal/netbox"
 )
 
-// hostAddresses returns a server's Device.spec.addresses, and a note naming
-// the addresses NetBox records that are left out. A host address is an active
-// NetBox address assigned to any interface of the device, physical or not, so
-// an address on a bond or a VLAN is one. The device's out-of-band IP and the
-// addresses on its BMC interfaces are the BMC's, not the host's, and are never
-// host addresses, nor is another record of the same IP. The primary flag
-// follows the device's primary_ip4 and primary_ip6. An address that is not
-// one host address with its prefix length is left out, and so is an address
-// NetBox records more than once on the device, since Fleet allows each
-// address once. A device with more addresses than Fleet allows gets none: a
-// truncated list would hide addresses without saying which.
-func (b *builder) hostAddresses(device netbox.Device) ([]fleet.DeviceAddress, string) {
-	type candidate struct {
-		address fleet.DeviceAddress
-		prefix  netip.Prefix
-	}
-	excludedIP := map[netip.Addr]bool{}
-	excludedID := map[int64]bool{}
-	if device.OOBIP != nil && device.OOBIP.ID > 0 {
-		excludedID[device.OOBIP.ID] = true
-	}
-	for _, ip := range b.bmcInterfaceIPs[device.ID] {
-		excludedID[ip.ID] = true
-	}
-	for id := range excludedID {
-		if addr, ok := parseAddress(b.ips[id].Address); ok {
-			excludedIP[addr] = true
+// hostCandidate is one NetBox address record a server could list as a host
+// address, before addresses repeated on it or on another server are left out.
+type hostCandidate struct {
+	address fleet.DeviceAddress
+	addr    netip.Addr
+}
+
+// hostAddressCandidates reads, for every device in a server role, the NetBox
+// address records that may be its host addresses, and the records left out as
+// invalid. A host address is an active NetBox address assigned to any
+// interface of the device, physical or not, so an address on a bond or a VLAN
+// is one. Management addresses are never host addresses, since Fleet shows
+// every host address to the customer of the server's Machine:
+//   - the device's out-of-band IP;
+//   - an address on an interface NetBox marks mgmt_only;
+//   - an address on an interface the mapping names as a BMC interface, of
+//     any type, even a virtual, bridge or LAG interface that BMC endpoint
+//     discovery does not read;
+//   - an address in a VRF the mapping names as a BMC VRF (bmc.vrfIDs).
+//
+// Another record of the IP of an address on the out-of-band IP, a mgmt_only
+// interface or a named interface is left out too, whatever its interface. An
+// address in any other VRF, or in the global table, may be a host address. The
+// primary flag follows the device's primary_ip4 and primary_ip6.
+func (b *builder) hostAddressCandidates() {
+	b.hostCandidates, b.hostInvalid = map[int64][]hostCandidate{}, map[int64][]string{}
+	servers := map[int64]netbox.Device{}
+	for _, device := range b.in.Snapshot.Devices {
+		if device.Role != nil && b.bmcRoles[device.Role.Slug] {
+			servers[device.ID] = device
 		}
 	}
-	var found []candidate
-	var invalid []string
-	count := map[string]int{}
-	for _, ip := range b.in.Snapshot.IPAddresses {
-		if ip.AssignedObjectType != netbox.ObjectTypeInterface || excludedID[ip.ID] || !netbox.ActiveAddress(ip.Status) {
-			continue
+	if len(servers) == 0 {
+		return
+	}
+	var names []string
+	if b.in.Mapping.BMC != nil {
+		names = b.in.Mapping.BMC.InterfaceNames
+	}
+	// management reports whether the interface is a management port: one
+	// NetBox marks mgmt_only, or one the mapping names as a BMC interface.
+	management := func(iface netbox.Component) bool {
+		return iface.MgmtOnly || slices.Contains(names, iface.Name)
+	}
+	// serverOf is the server an address record is assigned to an interface
+	// of, and that interface.
+	serverOf := func(ip netbox.IPAddress) (netbox.Device, netbox.Component, bool) {
+		if ip.AssignedObjectType != netbox.ObjectTypeInterface {
+			return netbox.Device{}, netbox.Component{}, false
 		}
 		iface, ok := b.interfaces[ip.AssignedObjectID]
-		if !ok || iface.Device == nil || iface.Device.ID != device.ID {
-			continue
+		if !ok || iface.Device == nil {
+			return netbox.Device{}, netbox.Component{}, false
 		}
-		if _, bmc := b.bmcInterfaces[iface.ID]; bmc {
+		device, ok := servers[iface.Device.ID]
+		return device, iface, ok
+	}
+	excludedID := map[int64]bool{}
+	excludedIP := map[int64]map[netip.Addr]bool{}
+	exclude := func(device int64, ip netbox.IPAddress) {
+		excludedID[ip.ID] = true
+		if addr, ok := parseAddress(ip.Address); ok {
+			if excludedIP[device] == nil {
+				excludedIP[device] = map[netip.Addr]bool{}
+			}
+			excludedIP[device][addr] = true
+		}
+	}
+	for id, device := range servers {
+		if device.OOBIP != nil && device.OOBIP.ID > 0 {
+			if ip, ok := b.ips[device.OOBIP.ID]; ok {
+				exclude(id, ip)
+			} else {
+				excludedID[device.OOBIP.ID] = true
+			}
+		}
+	}
+	for _, ip := range b.in.Snapshot.IPAddresses {
+		if device, iface, ok := serverOf(ip); ok && management(iface) {
+			exclude(device.ID, ip)
+		}
+	}
+	for _, ip := range b.in.Snapshot.IPAddresses {
+		device, iface, ok := serverOf(ip)
+		if !ok || excludedID[ip.ID] || !netbox.ActiveAddress(ip.Status) || ip.VRF != nil && b.bmcVRFs[ip.VRF.ID] {
 			continue
 		}
 		prefix, family, ok := hostPrefix(ip.Address)
 		if !ok {
-			invalid = append(invalid, ipRecord(ip.ID))
+			b.hostInvalid[device.ID] = append(b.hostInvalid[device.ID], ipRecord(ip.ID))
 			continue
 		}
-		if excludedIP[prefix.Addr()] {
+		if excludedIP[device.ID][prefix.Addr()] {
 			continue
 		}
 		primary := family == fleet.AddressFamilyIPv4 && device.PrimaryIP4 != nil && device.PrimaryIP4.ID == ip.ID ||
@@ -72,19 +117,51 @@ func (b *builder) hostAddresses(device netbox.Device) ([]fleet.DeviceAddress, st
 		if iface.Name != "" && len(iface.Name) <= maxInterfaceName {
 			address.Interface = iface.Name
 		}
-		count[address.Address]++
-		found = append(found, candidate{address, prefix})
+		b.hostCandidates[device.ID] = append(b.hostCandidates[device.ID], hostCandidate{address, prefix.Addr()})
+	}
+	// An IP recorded on more than one server is no one server's address: it
+	// may be shared, such as a virtual IP, or a record may be wrong.
+	b.hostServers = map[netip.Addr]int{}
+	for _, device := range slices.Sorted(maps.Keys(b.hostCandidates)) {
+		seen := map[netip.Addr]bool{}
+		for _, c := range b.hostCandidates[device] {
+			if !seen[c.addr] {
+				seen[c.addr] = true
+				b.hostServers[c.addr]++
+			}
+		}
+	}
+}
+
+// hostAddresses returns a server's Device.spec.addresses, and a note naming
+// the addresses NetBox records that are left out; see hostAddressCandidates
+// for what may be a host address. An address that is not one host address
+// with its prefix length is left out, and so is an address NetBox records
+// more than once on the device, since Fleet allows each address once, and an
+// IP NetBox records on another server too. A device with more addresses than
+// Fleet allows gets none: a truncated list would hide addresses without
+// saying which.
+func (b *builder) hostAddresses(device netbox.Device) ([]fleet.DeviceAddress, string) {
+	found := b.hostCandidates[device.ID]
+	count := map[string]int{}
+	for _, c := range found {
+		count[c.address.Address]++
 	}
 	var out []fleet.DeviceAddress
-	var repeated []string
+	var repeated, shared []string
 	for _, c := range found {
-		if count[c.address.Address] > 1 {
+		switch {
+		case b.hostServers[c.addr] > 1:
+			if !slices.Contains(shared, c.address.Address) {
+				shared = append(shared, c.address.Address)
+			}
+		case count[c.address.Address] > 1:
 			if !slices.Contains(repeated, c.address.Address) {
 				repeated = append(repeated, c.address.Address)
 			}
-			continue
+		default:
+			out = append(out, c.address)
 		}
-		out = append(out, c.address)
 	}
 	// IPv4 before IPv6, then by address and prefix length.
 	slices.SortFunc(out, func(x, y fleet.DeviceAddress) int {
@@ -95,12 +172,16 @@ func (b *builder) hostAddresses(device netbox.Device) ([]fleet.DeviceAddress, st
 		return nil, fmt.Sprintf("no host addresses: NetBox records %d, more than Fleet's limit of %d", len(out), fleet.MaxDeviceAddresses)
 	}
 	var notes []string
-	if len(invalid) > 0 {
+	if invalid := b.hostInvalid[device.ID]; len(invalid) > 0 {
 		notes = append(notes, "not one host address with its prefix length: "+listed(invalid, 3))
 	}
 	if len(repeated) > 0 {
 		slices.Sort(repeated)
 		notes = append(notes, "recorded more than once on the device: "+listed(repeated, 3))
+	}
+	if len(shared) > 0 {
+		slices.Sort(shared)
+		notes = append(notes, "recorded on another server too: "+listed(shared, 3))
 	}
 	if len(notes) > 0 {
 		return out, "host address left out, " + strings.Join(notes, "; ")

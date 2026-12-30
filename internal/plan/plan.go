@@ -13,6 +13,7 @@ package plan
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"sort"
@@ -240,6 +241,13 @@ type builder struct {
 	used      map[string]bool
 	names     map[string]resolution
 	mintedFor map[string]Reservation
+	// hostCandidates and hostInvalid hold, per server, the address records
+	// that may be its host addresses and those that are not valid ones, and
+	// hostServers counts the servers each candidate IP is recorded on; see
+	// hostAddressCandidates.
+	hostCandidates map[int64][]hostCandidate
+	hostInvalid    map[int64][]string
+	hostServers    map[netip.Addr]int
 }
 
 // Build computes the plan. It never mutates its input.
@@ -301,6 +309,9 @@ func Build(in Input) *Plan {
 		if device, ok := bmcInterfaces[ip.AssignedObjectID]; ok && ip.AssignedObjectType == netbox.ObjectTypeInterface {
 			b.bmcInterfaceIPs[device] = append(b.bmcInterfaceIPs[device], ip)
 		}
+	}
+	if in.DeviceAddresses {
+		b.hostAddressCandidates()
 	}
 	b.mapPremises()
 	b.racks()

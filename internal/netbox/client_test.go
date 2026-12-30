@@ -642,4 +642,27 @@ func TestSnapshotReadsActiveHostAddressesOfNamedRoles(t *testing.T) {
 	if read(netbox.Scope{HostAddressRoles: []string{"server"}}).Digest() == named.Digest() {
 		t.Error("an address becoming active left the digest unchanged")
 	}
+
+	// An interface keeps NetBox's mgmt_only flag only on a server, so the
+	// flag on any other interface, or on any interface of a source that
+	// reads no host addresses, does not move the digest.
+	plain, servers := read(netbox.Scope{}).Digest(), read(netbox.Scope{HostAddressRoles: []string{"server"}}).Digest()
+	server.Set(netbox.CollectionInterfaces, 2013, "mgmt_only", true)
+	server.Set(netbox.CollectionInterfaces, 2001, "mgmt_only", false)
+	if read(netbox.Scope{}).Digest() != plain || read(netbox.Scope{HostAddressRoles: []string{"server"}}).Digest() != servers {
+		t.Error("a switch's mgmt_only interface, or a server's interface that is not mgmt_only, moved the digest")
+	}
+	server.Set(netbox.CollectionInterfaces, 2000, "mgmt_only", true)
+	if read(netbox.Scope{}).Digest() != plain {
+		t.Error("a server's mgmt_only interface moved the digest of a source that names no server role")
+	}
+	flagged := read(netbox.Scope{HostAddressRoles: []string{"server"}})
+	if flagged.Digest() == servers {
+		t.Error("a server's interface becoming mgmt_only left the digest unchanged")
+	}
+	for _, i := range flagged.Components[netbox.CollectionInterfaces] {
+		if i.MgmtOnly != (i.ID == 2000) {
+			t.Errorf("interface %d mgmt_only %v", i.ID, i.MgmtOnly)
+		}
+	}
 }

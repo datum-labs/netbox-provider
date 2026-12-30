@@ -50,7 +50,8 @@ interface, or else from its out-of-band IP. That copy is interim: Fleet assigns 
 datum-cloud/fleet#132 tracks replacing it with a reference to an IPAM-issued
 address. A Device in such a role also gets its host addresses in
 `spec.addresses`, the active NetBox addresses on its interfaces other than
-the BMC's, once Fleet serves that field. Fleet keeps them mutable, so a
+its management addresses (the out-of-band IP, `mgmt_only` and BMC
+interfaces, and BMC VRFs), once Fleet serves that field. Fleet keeps them mutable, so a
 renumbering in NetBox is an ordinary update.
 
 Every write is a server-side apply as field manager `netbox-provider`, never

@@ -122,6 +122,26 @@ var _ = Describe("Host addresses", func() {
 		expectSettled(h, time.Hour)
 	})
 
+	// Fleet copies every host address onto the customer's Machine, so an
+	// address on a port NetBox marks mgmt_only never reaches Fleet, even on a
+	// port the mapping does not name.
+	It("leave out an address on a mgmt_only interface", func() {
+		h := newHarness()
+		want := withHostAddresses(h)
+		h.server.Set(netbox.CollectionInterfaces, 2000, "mgmt_only", true)
+		h.server.Add(netbox.CollectionIPAddresses, map[string]any{
+			"id": float64(9203), "address": "198.51.100.30/24", "status": map[string]any{"value": "active"},
+			"assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2000),
+		})
+		h.withSourceAndToken(netboxv1alpha1.SourceModeCreate)
+
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(device(h).Object["spec"]).To(HaveKeyWithValue("addresses", Equal(want)))
+		Expect(h.source().Status.LastObservation.Counts).To(HaveKeyWithValue(netbox.CollectionIPAddresses, int32(7)), "the mgmt_only interface's address is read")
+		expectSettled(h, time.Hour)
+	})
+
 	// A Fleet without the field refuses an apply that sets it, so the
 	// server's Device would not be written at all. None are written until
 	// Fleet serves the field, and nothing is re-applied meanwhile. Once Fleet

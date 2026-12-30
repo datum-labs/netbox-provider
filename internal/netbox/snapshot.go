@@ -530,10 +530,17 @@ func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot, address
 	if err != nil {
 		return nil, err
 	}
+	// An interface keeps its mgmt_only flag only on a device whose host
+	// addresses are read, so no other interface's flag moves the digest.
 	hostInterfaces := map[int64]bool{}
-	for _, i := range snapshot.Components[CollectionInterfaces] {
-		if i.Device != nil && hosts[i.Device.ID] {
-			hostInterfaces[i.ID] = true
+	for collection, rows := range snapshot.Components {
+		for i := range rows {
+			row := &rows[i]
+			if collection == CollectionInterfaces && row.Device != nil && hosts[row.Device.ID] {
+				hostInterfaces[row.ID] = true
+			} else {
+				row.MgmtOnly = false
+			}
 		}
 	}
 	// Only an active address is a host address, so a host address in any

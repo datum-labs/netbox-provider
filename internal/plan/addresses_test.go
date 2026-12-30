@@ -112,6 +112,55 @@ func TestHostAddresses(t *testing.T) {
 			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false)},
 		},
 		{
+			name: "an unnamed mgmt_only interface is a management port",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "198.51.100.20/24", "active", 8000),
+				hostIP(9201, "198.51.100.20/24", "active", eth1),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+			},
+			edit: func(in *plan.Input) {
+				idrac := iface(8000, server, "iDRAC", "1000base-t", "")
+				idrac.MgmtOnly = true
+				addComponent(*in, netbox.CollectionInterfaces, idrac)
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false)},
+		},
+		{
+			name: "a mgmt_only interface not among the named BMC interfaces is a management port",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "198.51.100.20/24", "active", 8000),
+				hostIP(9201, "2001:db8:bc::20/64", "active", 8000),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+			},
+			edit: func(in *plan.Input) {
+				idrac := iface(8000, server, "iDRAC", "1000base-t", "")
+				idrac.MgmtOnly = true
+				addComponent(*in, netbox.CollectionInterfaces, idrac)
+				in.Mapping.BMC.InterfaceNames = []string{"IPMI1"}
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false)},
+		},
+		{
+			name: "an address in a BMC VRF is a management address on any interface",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "198.51.100.20/24", "active", bond0),
+				hostIP(9201, "203.0.113.10/24", "active", bond0),
+				hostIP(9202, "203.0.113.20/24", "active", eth1),
+			},
+			edit: func(in *plan.Input) {
+				in.Mapping.BMC.VRFIDs = []int64{30}
+				for i := range in.Snapshot.IPAddresses {
+					switch in.Snapshot.IPAddresses[i].ID {
+					case 9200:
+						in.Snapshot.IPAddresses[i].VRF = &netbox.Ref{ID: 30}
+					case 9202:
+						in.Snapshot.IPAddresses[i].VRF = &netbox.Ref{ID: 31}
+					}
+				}
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false), v4("203.0.113.20/24", "eth1", false)},
+		},
+		{
 			name: "only an active address is a host address",
 			ips: []netbox.IPAddress{
 				hostIP(9200, "203.0.113.10/24", "active", eth0),
@@ -185,6 +234,75 @@ func TestHostAddresses(t *testing.T) {
 				t.Errorf("switch addresses %v", field(t, sw, "addresses"))
 			}
 		})
+	}
+}
+
+// BMC discovery never reads a LAG, bridge or virtual interface, but one the
+// mapping names is still a management port, and so is its address.
+func TestNamedBMCInterfaceOfAnyTypeHoldsNoHostAddress(t *testing.T) {
+	for _, typ := range []string{"virtual", "bridge", "lag"} {
+		t.Run(typ, func(t *testing.T) {
+			in := addressInput(t,
+				hostIP(9200, "198.51.100.20/24", "active", 8000),
+				hostIP(9201, "198.51.100.20/24", "active", eth1),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+			)
+			addComponent(in, netbox.CollectionInterfaces, iface(8000, server, "bmc0", typ, ""))
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			c := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
+			want := []fleet.DeviceAddress{{Address: "203.0.113.10/24", Family: fleet.AddressFamilyIPv4, Interface: "bond0"}}
+			if got := field(t, c, "addresses"); !equalJSON(got, want) {
+				t.Errorf("addresses %v, want %v", got, want)
+			}
+			// The other record of the BMC's IP is the BMC's too, not an
+			// address repeated on the device.
+			if strings.Contains(c.Message, "host address") {
+				t.Errorf("message %q", c.Message)
+			}
+			// BMC discovery still does not read the interface, so the
+			// endpoint stays the out-of-band IP.
+			if got := field(t, c, "bmc"); !equalJSON(got, map[string]any{"endpoint": "https://192.0.2.10:443"}) {
+				t.Errorf("bmc %v", got)
+			}
+		})
+	}
+}
+
+// An IP NetBox records on two servers is neither one's: it may be a shared
+// virtual IP or a wrong record, and either customer would be misled.
+func TestAddressOnTwoServersIsOnNeither(t *testing.T) {
+	const otherServer, otherEth0 = int64(1002), int64(2020)
+	in := addressInput(t,
+		hostIP(9200, "203.0.113.10/24", "active", bond0),
+		hostIP(9201, "203.0.113.10/32", "active", otherEth0),
+		hostIP(9202, "203.0.113.20/24", "active", eth1),
+		hostIP(9203, "203.0.113.30/24", "active", otherEth0),
+	)
+	p := plan.Build(in)
+	for _, tt := range []struct {
+		source string
+		want   []fleet.DeviceAddress
+	}{
+		{"dcim/devices/1000", []fleet.DeviceAddress{{Address: "203.0.113.20/24", Family: fleet.AddressFamilyIPv4, Interface: "eth1"}}},
+		{"dcim/devices/1002", []fleet.DeviceAddress{{Address: "203.0.113.30/24", Family: fleet.AddressFamilyIPv4, Interface: "eth0"}}},
+	} {
+		c := candidate(t, p, fleet.KindDevice, tt.source)
+		if c.Action != plan.ActionCreate {
+			t.Fatalf("%s %s/%s %s; an address never blocks a Device", tt.source, c.Action, c.Reason, c.Message)
+		}
+		if got := field(t, c, "addresses"); !equalJSON(got, tt.want) {
+			t.Errorf("%s addresses %v, want %v", tt.source, got, tt.want)
+		}
+		if !strings.Contains(c.Message, "host address left out, recorded on another server too: 203.0.113.10/") {
+			t.Errorf("%s message %q", tt.source, c.Message)
+		}
+	}
+	// A server the plan writes no Device for still shares the address.
+	in = addressInput(t, hostIP(9200, "203.0.113.10/24", "active", bond0), hostIP(9201, "203.0.113.10/24", "active", 8100))
+	addComponent(in, netbox.CollectionInterfaces, iface(8100, 1004, "eth0", "1000base-t", ""))
+	c := candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000")
+	if got := field(t, c, "addresses"); got != nil || !strings.Contains(c.Message, "recorded on another server too: 203.0.113.10/24") {
+		t.Errorf("addresses %v, message %q", got, c.Message)
 	}
 }
 
