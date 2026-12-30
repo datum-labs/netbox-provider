@@ -552,3 +552,94 @@ func TestSnapshotKeepsOnlyARetiredOutOfBandIPStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotReadsActiveHostAddressesOfNamedRoles(t *testing.T) {
+	data, err := netboxtest.LoadFixture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := netboxtest.New(data)
+	defer server.Close()
+	client := newClient(t, server.Server, server.RootURL(), netbox.Limits{})
+	read := func(scope netbox.Scope) *netbox.Snapshot {
+		snapshot, err := client.Snapshot(context.Background(), scope, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ := json.Marshal(snapshot)
+		for _, forbidden := range []string{"must-not-be-retained", "Active", "family"} {
+			if strings.Contains(string(encoded), forbidden) {
+				t.Errorf("snapshot retained non-allowlisted content %q of a host address", forbidden)
+			}
+		}
+		return snapshot
+	}
+	before := read(netbox.Scope{})
+
+	// The fixture server (1000) has eth0 (2000) and the LAG bond0 (2002),
+	// and the switch (1007) has swp1 (2010). Its out-of-band IP 9000 is also
+	// assigned to eth0. NetBox's nested primary IP carries more than its ID.
+	primary := func(id float64, address string) map[string]any {
+		return map[string]any{"id": id, "address": address, "family": map[string]any{"value": float64(4), "label": "IPv4"}, "dns_name": "must-not-be-retained.example.invalid"}
+	}
+	server.Set(netbox.CollectionDevices, 1000, "primary_ip4", primary(9200, "203.0.113.10/24"))
+	server.Set(netbox.CollectionDevices, 1000, "primary_ip6", map[string]any{"id": float64(9201), "address": "2001:db8:10::10/64"})
+	server.Set(netbox.CollectionDevices, 1007, "primary_ip4", primary(9202, "203.0.113.30/24"))
+	server.Set(netbox.CollectionIPAddresses, 9000, "assigned_object_type", netbox.ObjectTypeInterface)
+	server.Set(netbox.CollectionIPAddresses, 9000, "assigned_object_id", float64(2000))
+	active := map[string]any{"value": "active", "label": "Active"}
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9200), "address": "203.0.113.10/24", "status": active, "assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2002), "dns_name": "must-not-be-retained.example.invalid"})
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9201), "address": "2001:db8:10::10/64", "status": active, "assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2002)})
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9202), "address": "203.0.113.30/24", "status": active, "assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2010)})
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9203), "address": "203.0.113.11/24", "status": map[string]any{"value": "deprecated"}, "assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2000)})
+	server.Add(netbox.CollectionIPAddresses, map[string]any{"id": float64(9204), "address": "203.0.113.12/24", "status": active, "assigned_object_type": "virtualization.vminterface", "assigned_object_id": float64(2002)})
+
+	// A source that names no server role reads no host address and keeps
+	// no primary IP, so its digest does not move.
+	unnamed := read(netbox.Scope{})
+	if unnamed.Digest() != before.Digest() {
+		t.Error("host addresses moved the digest of a source that names no server role")
+	}
+
+	start := server.Requests()
+	read(netbox.Scope{})
+	without := server.Requests() - start
+	start = server.Requests()
+	named := read(netbox.Scope{HostAddressRoles: []string{"server"}})
+	// One read covers every server: the four addresses on their interfaces,
+	// in two of the fake's two-record pages, not a request per device.
+	if with := server.Requests() - start; with != without+2 {
+		t.Errorf("%d requests with host addresses, want two more than %d", with, without)
+	}
+	want := []netbox.IPAddress{
+		{ID: 9000, Address: "192.0.2.10/24", AssignedObjectType: netbox.ObjectTypeInterface, AssignedObjectID: 2000, Status: &netbox.Choice{Value: "active"}},
+		{ID: 9002, Address: "192.0.2.12/24"}, {ID: 9007, Address: "2001:db8::7/64"},
+		{ID: 9200, Address: "203.0.113.10/24", AssignedObjectType: netbox.ObjectTypeInterface, AssignedObjectID: 2002, Status: &netbox.Choice{Value: "active"}},
+		{ID: 9201, Address: "2001:db8:10::10/64", AssignedObjectType: netbox.ObjectTypeInterface, AssignedObjectID: 2002, Status: &netbox.Choice{Value: "active"}},
+	}
+	if !reflect.DeepEqual(named.IPAddresses, want) {
+		t.Errorf("host addresses %+v", named.IPAddresses)
+	}
+	for _, d := range named.Devices {
+		switch {
+		case d.ID == 1000 && (d.PrimaryIP4 == nil || *d.PrimaryIP4 != netbox.Ref{ID: 9200} || d.PrimaryIP6 == nil || *d.PrimaryIP6 != netbox.Ref{ID: 9201}):
+			t.Errorf("server primary IPs %+v %+v", d.PrimaryIP4, d.PrimaryIP6)
+		case d.ID != 1000 && (d.PrimaryIP4 != nil || d.PrimaryIP6 != nil):
+			t.Errorf("device %d is not a server and kept primary IPs %+v %+v", d.ID, d.PrimaryIP4, d.PrimaryIP6)
+		}
+	}
+	if again := read(netbox.Scope{HostAddressRoles: []string{"server"}}); again.Digest() != named.Digest() {
+		t.Error("a re-read of unchanged host addresses moved the digest")
+	}
+
+	// A status change among addresses that are not active does not move the
+	// digest; one to or from active does.
+	server.Set(netbox.CollectionIPAddresses, 9203, "status", map[string]any{"value": "reserved"})
+	if read(netbox.Scope{HostAddressRoles: []string{"server"}}).Digest() != named.Digest() {
+		t.Error("a status change between inactive host address statuses moved the digest")
+	}
+	server.Set(netbox.CollectionIPAddresses, 9203, "status", active)
+	if read(netbox.Scope{HostAddressRoles: []string{"server"}}).Digest() == named.Digest() {
+		t.Error("an address becoming active left the digest unchanged")
+	}
+}

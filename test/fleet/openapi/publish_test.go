@@ -87,6 +87,49 @@ func TestProjectSchemaDigests(t *testing.T) {
 	}
 }
 
+// Addresses are planned only for a Device spec whose addresses have every
+// field this controller writes. The document is edited in memory only; no
+// reviewed Fleet manifest has the field yet.
+func TestDeviceAddressesInDocument(t *testing.T) {
+	data, err := json.Marshal(publishedSchema("external-workload", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if served, err := fleet.DeviceAddressesInDocument(data); err != nil || served {
+		t.Fatalf("a reviewed Device without addresses: %v %v", served, err)
+	}
+	with := func(fields ...string) []byte {
+		t.Helper()
+		var document map[string]any
+		if err := json.Unmarshal(data, &document); err != nil {
+			t.Fatal(err)
+		}
+		properties := map[string]any{}
+		for _, field := range fields {
+			properties[field] = map[string]any{"type": "string"}
+		}
+		at := document
+		for _, key := range []string{"components", "schemas", "com.datumapis.fleet.v1alpha1.Device", "properties", "spec", "properties"} {
+			at = at[key].(map[string]any)
+		}
+		at["addresses"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": properties}}
+		out, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if served, err := fleet.DeviceAddressesInDocument(with("address", "family", "interface", "primary")); err != nil || !served {
+		t.Fatalf("a Device with addresses: %v %v", served, err)
+	}
+	if served, err := fleet.DeviceAddressesInDocument(with("address", "family", "primary")); err != nil || served {
+		t.Fatalf("a Device whose addresses have no interface: %v %v", served, err)
+	}
+	if _, err := fleet.DeviceAddressesInDocument([]byte(`{"openapi":"3.0.0"}`)); err == nil {
+		t.Fatal("a document without Device reported its addresses")
+	}
+}
+
 // A rendered file that already carries the Device patch digests as the pin
 // built from the manifest and that patch, and a Device change moves it.
 func TestRenderedSchemaDigests(t *testing.T) {
@@ -165,6 +208,10 @@ func testQualification(t *testing.T, document *spec3.OpenAPI, accepted string, o
 	claimErr := reader.CheckClaimSchema(t.Context())
 	if want := claimModel[accepted]; (want && claimErr != nil) || (!want && !errors.Is(claimErr, fleet.ErrClaimSchemaPredatesModel)) {
 		t.Fatalf("claim schema: %v", claimErr)
+	}
+	// No reviewed Device has addresses, so none is planned under any pin.
+	if addresses, err := reader.CheckWriteSchema(t.Context()); addresses || (err == nil) != (claimErr == nil) || err != nil && err.Error() != claimErr.Error() {
+		t.Fatalf("write schema: addresses %v, %v; claim schema: %v", addresses, err, claimErr)
 	}
 	for _, other := range others {
 		check(other, "inventory pin mismatch")

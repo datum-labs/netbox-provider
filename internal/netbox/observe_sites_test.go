@@ -110,7 +110,7 @@ func TestObserveSitesReadsEveryPinnedSiteAndTheCatalogOnce(t *testing.T) {
 		return
 	}
 
-	snapshot, err := client.ObserveSites(context.Background(), []int64{3, 1, 2}, pin, nil, now)
+	snapshot, err := client.ObserveSites(context.Background(), []int64{3, 1, 2}, pin, netbox.Addresses{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestObserveSitesReadsEveryPinnedSiteAndTheCatalogOnce(t *testing.T) {
 		t.Fatalf("a read of several sites names no one site: %+v", snapshot.Physical)
 	}
 
-	one, err := client.ObserveSites(context.Background(), []int64{3}, pin, nil, now)
+	one, err := client.ObserveSites(context.Background(), []int64{3}, pin, netbox.Addresses{}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,10 +136,10 @@ func TestObserveSitesReadsEveryPinnedSiteAndTheCatalogOnce(t *testing.T) {
 	requests.mu.Lock()
 	requests.failSite = "3"
 	requests.mu.Unlock()
-	if partial, err := client.ObserveSites(context.Background(), []int64{1, 2, 3}, pin, nil, now); partial != nil || err == nil {
+	if partial, err := client.ObserveSites(context.Background(), []int64{1, 2, 3}, pin, netbox.Addresses{}, now); partial != nil || err == nil {
 		t.Fatalf("a failed third partition must fail the whole read: %v %v", partial, err)
 	}
-	if two, err := client.ObserveSites(context.Background(), []int64{1, 2}, pin, nil, now); err != nil || len(two.Sites) != 2 {
+	if two, err := client.ObserveSites(context.Background(), []int64{1, 2}, pin, netbox.Addresses{}, now); err != nil || len(two.Sites) != 2 {
 		t.Fatalf("the two sites that still answer must read on their own: %v", err)
 	}
 	requests.mu.Lock()
@@ -149,7 +149,7 @@ func TestObserveSitesReadsEveryPinnedSiteAndTheCatalogOnce(t *testing.T) {
 	// A local ID two partitions both return is one record claimed by two
 	// sites; the read fails rather than keep either.
 	server.Add(netbox.CollectionRacks, map[string]any{"id": float64(101), "name": "Example Rack 02 again", "site": map[string]any{"id": 3}, "location": nil})
-	if partial, err := client.ObserveSites(context.Background(), []int64{1, 2, 3}, pin, nil, now); partial != nil || err == nil {
+	if partial, err := client.ObserveSites(context.Background(), []int64{1, 2, 3}, pin, netbox.Addresses{}, now); partial != nil || err == nil {
 		t.Fatalf("an ID shared by the second and third partitions must fail the read: %v %v", partial, err)
 	}
 }
@@ -183,7 +183,7 @@ func TestObserveSitesRejectsAnInvalidSiteList(t *testing.T) {
 	client := newClient(t, server.Server, server.RootURL(), netbox.Limits{})
 	for _, sites := range [][]int64{nil, {1, 1}, {1, 0}} {
 		before := server.Requests()
-		if snapshot, err := client.ObserveSites(context.Background(), sites, pin, nil, time.Time{}); snapshot != nil || err == nil {
+		if snapshot, err := client.ObserveSites(context.Background(), sites, pin, netbox.Addresses{}, time.Time{}); snapshot != nil || err == nil {
 			t.Fatalf("%v: an invalid site list must not be read: %v", sites, err)
 		}
 		if server.Requests() != before {

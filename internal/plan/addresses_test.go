@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package plan_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"go.miloapis.com/netbox-provider/internal/fleet"
+	"go.miloapis.com/netbox-provider/internal/netbox"
+	"go.miloapis.com/netbox-provider/internal/plan"
+)
+
+// The fixture server, dcim/devices/1000, has eth0 (2000), eth1 (2001) and the
+// LAG bond0 (2002), and its out-of-band IP is ip-addresses/9000.
+const (
+	server = int64(1000)
+	eth0   = int64(2000)
+	eth1   = int64(2001)
+	bond0  = int64(2002)
+	swp1   = int64(2010)
+)
+
+func hostIP(id int64, address, status string, iface int64) netbox.IPAddress {
+	ip := netbox.IPAddress{ID: id, Address: address, AssignedObjectType: netbox.ObjectTypeInterface, AssignedObjectID: iface}
+	if status != "" {
+		ip.Status = &netbox.Choice{Value: status}
+	}
+	return ip
+}
+
+// addressInput is the fixture input against a Fleet that serves addresses,
+// with ips added to the snapshot.
+func addressInput(t *testing.T, ips ...netbox.IPAddress) plan.Input {
+	in := input(t)
+	in.DeviceAddresses = true
+	in.Snapshot.IPAddresses = append(in.Snapshot.IPAddresses, ips...)
+	return in
+}
+
+func TestHostAddresses(t *testing.T) {
+	v4 := func(address, iface string, primary bool) fleet.DeviceAddress {
+		return fleet.DeviceAddress{Address: address, Family: fleet.AddressFamilyIPv4, Interface: iface, Primary: primary}
+	}
+	v6 := func(address, iface string, primary bool) fleet.DeviceAddress {
+		return fleet.DeviceAddress{Address: address, Family: fleet.AddressFamilyIPv6, Interface: iface, Primary: primary}
+	}
+	tests := []struct {
+		name string
+		ips  []netbox.IPAddress
+		// edit changes the input after the addresses are added.
+		edit func(in *plan.Input)
+		want []fleet.DeviceAddress
+		// note is part of the server's plan message; empty means it has no
+		// host address note.
+		note string
+	}{
+		{
+			name: "an address on a bond, marked primary",
+			ips:  []netbox.IPAddress{hostIP(9200, "203.0.113.10/24", "active", bond0)},
+			edit: func(in *plan.Input) { device(*in, server).PrimaryIP4 = &netbox.Ref{ID: 9200} },
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", true)},
+		},
+		{
+			name: "IPv6, primary per family, IPv4 first",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "2001:db8:10:0:0:0:0:10/64", "active", bond0),
+				hostIP(9201, "203.0.113.20/24", "active", eth1),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+				hostIP(9203, "2001:db8:20::20/64", "active", eth1),
+			},
+			edit: func(in *plan.Input) {
+				device(*in, server).PrimaryIP4 = &netbox.Ref{ID: 9202}
+				device(*in, server).PrimaryIP6 = &netbox.Ref{ID: 9200}
+			},
+			want: []fleet.DeviceAddress{
+				v4("203.0.113.10/24", "bond0", true), v4("203.0.113.20/24", "eth1", false),
+				v6("2001:db8:10::10/64", "bond0", true), v6("2001:db8:20::20/64", "eth1", false),
+			},
+		},
+		{
+			name: "a primary reference of the other family marks nothing",
+			ips:  []netbox.IPAddress{hostIP(9200, "203.0.113.10/24", "active", bond0)},
+			edit: func(in *plan.Input) { device(*in, server).PrimaryIP6 = &netbox.Ref{ID: 9200} },
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false)},
+		},
+		{
+			name: "the out-of-band IP and another record of its address are the BMC's",
+			ips:  []netbox.IPAddress{hostIP(9200, "192.0.2.10/32", "active", eth1), hostIP(9201, "203.0.113.10/24", "active", eth0)},
+			edit: func(in *plan.Input) {
+				for i := range in.Snapshot.IPAddresses {
+					if in.Snapshot.IPAddresses[i].ID == 9000 {
+						in.Snapshot.IPAddresses[i].AssignedObjectType, in.Snapshot.IPAddresses[i].AssignedObjectID = netbox.ObjectTypeInterface, eth0
+						in.Snapshot.IPAddresses[i].Status = &netbox.Choice{Value: "active"}
+					}
+				}
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "eth0", false)},
+		},
+		{
+			name: "addresses on the BMC interface are the BMC's",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "198.51.100.20/24", "active", 8000),
+				hostIP(9201, "2001:db8:bc::20/64", "active", 8000),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+			},
+			edit: func(in *plan.Input) {
+				addComponent(*in, netbox.CollectionInterfaces, iface(8000, server, "bmc0", "1000base-t", ""))
+				in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false)},
+		},
+		{
+			name: "only an active address is a host address",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "203.0.113.10/24", "active", eth0),
+				hostIP(9201, "203.0.113.11/24", "deprecated", eth0),
+				hostIP(9202, "203.0.113.12/24", "reserved", eth0),
+				hostIP(9203, "203.0.113.13/24", "dhcp", eth0),
+				hostIP(9204, "203.0.113.14/24", "slaac", eth0),
+				hostIP(9205, "203.0.113.15/24", "", eth0),
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "eth0", false)},
+		},
+		{
+			name: "only an address on an interface of the server",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "203.0.113.10/24", "active", eth0),
+				hostIP(9201, "203.0.113.11/24", "active", swp1),
+				{ID: 9202, Address: "203.0.113.12/24", Status: &netbox.Choice{Value: "active"}, AssignedObjectType: "virtualization.vminterface", AssignedObjectID: eth0},
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "eth0", false)},
+		},
+		{
+			name: "not a host address in CIDR form",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "203.0.113.10/24", "active", eth0),
+				hostIP(9201, "203.0.113.0/24", "active", eth0),
+				hostIP(9202, "203.0.113.255/24", "active", eth0),
+				hostIP(9203, "203.0.113.30", "active", eth0),
+				hostIP(9204, "fe80::1/64", "active", eth0),
+				hostIP(9205, "2001:db8:30::/64", "active", eth0),
+				hostIP(9206, "::ffff:203.0.113.40/120", "active", eth0),
+				hostIP(9207, "not-an-address", "active", eth0),
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "eth0", false)},
+			note: "host address left out, not one host address with its prefix length: ip-addresses-9201, ip-addresses-9202, ip-addresses-9203 and 4 more",
+		},
+		{
+			name: "a /31 and a /32 are hosts",
+			ips:  []netbox.IPAddress{hostIP(9200, "198.51.100.0/31", "active", eth0), hostIP(9201, "198.51.100.9/32", "active", eth1), hostIP(9202, "2001:db8:40::/127", "active", eth1)},
+			want: []fleet.DeviceAddress{v4("198.51.100.0/31", "eth0", false), v4("198.51.100.9/32", "eth1", false), v6("2001:db8:40::/127", "eth1", false)},
+		},
+		{
+			name: "an address recorded twice is left out",
+			ips:  []netbox.IPAddress{hostIP(9200, "203.0.113.10/24", "active", eth0), hostIP(9201, "203.0.113.10/24", "active", bond0), hostIP(9202, "203.0.113.11/24", "active", eth1)},
+			want: []fleet.DeviceAddress{v4("203.0.113.11/24", "eth1", false)},
+			note: "host address left out, recorded more than once on the device: 203.0.113.10/24",
+		},
+		{
+			name: "no addresses writes none",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := addressInput(t, tt.ips...)
+			if tt.edit != nil {
+				tt.edit(&in)
+			}
+			p := plan.Build(in)
+			c := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
+			if c.Action != plan.ActionCreate {
+				t.Fatalf("server %s/%s %s; an address never blocks a Device", c.Action, c.Reason, c.Message)
+			}
+			if got := field(t, c, "addresses"); (tt.want == nil) != (got == nil) || tt.want != nil && !equalJSON(got, tt.want) {
+				t.Errorf("addresses %v, want %v", got, tt.want)
+			}
+			if tt.note == "" && strings.Contains(c.Message, "host address") || !strings.Contains(c.Message, tt.note) {
+				t.Errorf("message %q, want %q", c.Message, tt.note)
+			}
+			// A switch is not a server: it gets no addresses, whatever
+			// NetBox assigns to its interfaces.
+			if sw := candidate(t, p, fleet.KindDevice, "dcim/devices/1007"); field(t, sw, "addresses") != nil {
+				t.Errorf("switch addresses %v", field(t, sw, "addresses"))
+			}
+		})
+	}
+}
+
+func TestMoreHostAddressesThanFleetAllowsWritesNone(t *testing.T) {
+	var ips []netbox.IPAddress
+	for i := range 33 {
+		ips = append(ips, hostIP(int64(9200+i), fmt.Sprintf("203.0.113.%d/24", 10+i), "active", bond0))
+	}
+	c := candidate(t, plan.Build(addressInput(t, ips...)), fleet.KindDevice, "dcim/devices/1000")
+	if c.Action != plan.ActionCreate || field(t, c, "addresses") != nil || !strings.Contains(c.Message, "no host addresses: NetBox records 33, more than Fleet's limit of 32") {
+		t.Errorf("server %s %v %q", c.Action, field(t, c, "addresses"), c.Message)
+	}
+	c = candidate(t, plan.Build(addressInput(t, ips[:32]...)), fleet.KindDevice, "dcim/devices/1000")
+	if got, _ := field(t, c, "addresses").([]any); len(got) != 32 || strings.Contains(c.Message, "host address") {
+		t.Errorf("32 addresses: %d written, message %q", len(got), c.Message)
+	}
+}
+
+// A Fleet that does not serve Device.spec.addresses would prune them, so the
+// Device would differ from its plan on every pass.
+func TestNoHostAddressesUntilFleetServesThem(t *testing.T) {
+	in := addressInput(t, hostIP(9200, "203.0.113.10/24", "active", bond0))
+	in.DeviceAddresses = false
+	if got := field(t, candidate(t, plan.Build(in), fleet.KindDevice, "dcim/devices/1000"), "addresses"); got != nil {
+		t.Errorf("addresses %v planned for a Fleet that does not serve them", got)
+	}
+}
+
+// Fleet keeps addresses mutable: a NetBox change is an ordinary update, never
+// an immutable-field quarantine, and one NetBox removes is removed.
+func TestHostAddressesFollowNetBox(t *testing.T) {
+	before := addressInput(t, hostIP(9200, "203.0.113.10/24", "active", bond0), hostIP(9201, "2001:db8:10::10/64", "active", bond0))
+	device(before, server).PrimaryIP4 = &netbox.Ref{ID: 9200}
+	var existing []plan.Candidate
+	for _, c := range plan.Build(before).Candidates {
+		existing = append(existing, *c)
+	}
+	for _, tt := range []struct {
+		name string
+		edit func(in *plan.Input)
+		want plan.Action
+		// addresses is the number of addresses planned.
+		addresses int
+	}{
+		{"unchanged", func(*plan.Input) {}, plan.ActionUnchanged, 2},
+		{"renumbered", func(in *plan.Input) {
+			in.Snapshot.IPAddresses[len(in.Snapshot.IPAddresses)-2].Address = "203.0.113.99/24"
+		}, plan.ActionUpdate, 2},
+		{"primary moved", func(in *plan.Input) { device(*in, server).PrimaryIP4 = nil }, plan.ActionUpdate, 2},
+		{"deprecated", func(in *plan.Input) {
+			in.Snapshot.IPAddresses[len(in.Snapshot.IPAddresses)-1].Status = &netbox.Choice{Value: "deprecated"}
+		}, plan.ActionUpdate, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := addressInput(t, hostIP(9200, "203.0.113.10/24", "active", bond0), hostIP(9201, "2001:db8:10::10/64", "active", bond0))
+			device(in, server).PrimaryIP4 = &netbox.Ref{ID: 9200}
+			for _, c := range existing {
+				in.Existing[c.Kind] = append(in.Existing[c.Kind], *applied(c.Object.DeepCopy()))
+			}
+			tt.edit(&in)
+			p := plan.Build(in)
+			c := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
+			if c.Action != tt.want || p.Count(plan.ActionUpdate) != map[bool]int{true: 1}[tt.want == plan.ActionUpdate] {
+				t.Fatalf("server %s/%s %s; outcomes %v", c.Action, c.Reason, c.Message, outcomes(p))
+			}
+			if got, _ := field(t, c, "addresses").([]any); len(got) != tt.addresses {
+				t.Errorf("addresses %v, want %d", got, tt.addresses)
+			}
+		})
+	}
+}

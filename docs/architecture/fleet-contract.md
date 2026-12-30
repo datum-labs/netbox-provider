@@ -47,7 +47,10 @@ expected facts for discovery to compare. A Device in a role the mapping
 lists also gets `spec.bmc.endpoint` from the address on its NetBox BMC
 interface, or else from its out-of-band IP. That copy is interim: Fleet assigns out-of-band BMC addresses to Networking/IPAM, and
 datum-cloud/fleet#132 tracks replacing it with a reference to an IPAM-issued
-address.
+address. A Device in such a role also gets its host addresses in
+`spec.addresses`, the active NetBox addresses on its interfaces other than
+the BMC's, once Fleet serves that field. Fleet keeps them mutable, so a
+renumbering in NetBox is an ordinary update.
 
 Every write is a server-side apply as field manager `netbox-provider`, never
 forced, holding only those fields and this controller's labels and

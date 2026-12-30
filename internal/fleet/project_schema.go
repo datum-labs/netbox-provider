@@ -146,10 +146,65 @@ func (reader *ProjectSchema) CheckClaimSchema(ctx context.Context) error {
 
 // CheckClaimDocument is CheckClaimSchema for a document already read.
 func CheckClaimDocument(data []byte) error {
+	spec, err := servedSpec(data, KindDeviceClaim)
+	if err != nil {
+		return err
+	}
+	if spec["deviceTypeRef"] == nil || spec["expectedIdentity"] != nil {
+		return ErrClaimSchemaPredatesModel
+	}
+	return nil
+}
+
+// CheckWriteSchema reads the document Fleet serves once. It checks the
+// DeviceClaim as CheckClaimSchema does, and reports whether the Device spec
+// has the addresses this controller writes, as DeviceAddressesInDocument
+// does. The report holds whenever the document was read and its Device found,
+// even when the claim check fails.
+func (reader *ProjectSchema) CheckWriteSchema(ctx context.Context) (bool, error) {
+	if reader == nil {
+		return false, errors.New(diagnostic + "reader unavailable")
+	}
+	data, err := reader.document(ctx)
+	if err != nil {
+		return false, err
+	}
+	addresses, err := DeviceAddressesInDocument(data)
+	if err != nil {
+		return false, err
+	}
+	return addresses, CheckClaimDocument(data)
+}
+
+// DeviceAddressesInDocument reports whether the Device spec a served document
+// describes has addresses, each with the address, family, interface and
+// primary fields this controller writes. A Fleet without them would prune
+// the field.
+func DeviceAddressesInDocument(data []byte) (bool, error) {
+	spec, err := servedSpec(data, KindDevice)
+	if err != nil {
+		return false, err
+	}
+	addresses := objectAt(spec, "addresses")
+	if addresses == nil {
+		return false, nil
+	}
+	item := objectAt(addresses, "items", "properties")
+	for _, field := range []string{"address", "family", "interface", "primary"} {
+		if item[field] == nil {
+			return false, nil
+		}
+	}
+	return addresses["type"] == "array", nil
+}
+
+// servedSpec returns the spec properties of the one component of a served
+// document whose GVK is kind's.
+func servedSpec(data []byte, kind string) (map[string]any, error) {
 	var document map[string]any
 	problems, err := strictjson.UnmarshalStrict(data, &document)
 	if err != nil || len(problems) != 0 {
-		return errors.New(diagnostic + "invalid JSON document")
+		return nil, errors.New(diagnostic + "invalid JSON document")
 	}
 	var spec map[string]any
 	found := 0
@@ -157,19 +212,16 @@ func CheckClaimDocument(data []byte) error {
 		component, _ := raw.(map[string]any)
 		gvks, _ := component["x-kubernetes-group-version-kind"].([]any)
 		for _, rawGVK := range gvks {
-			if gvk, _ := rawGVK.(map[string]any); exactGVK(gvk, KindDeviceClaim) {
+			if gvk, _ := rawGVK.(map[string]any); exactGVK(gvk, kind) {
 				spec = objectAt(component, "properties", "spec", "properties")
 				found++
 			}
 		}
 	}
 	if found != 1 || spec == nil {
-		return errors.New(diagnostic + "DeviceClaim schema not found")
+		return nil, errors.New(diagnostic + kind + " schema not found")
 	}
-	if spec["deviceTypeRef"] == nil || spec["expectedIdentity"] != nil {
-		return ErrClaimSchemaPredatesModel
-	}
-	return nil
+	return spec, nil
 }
 
 func (reader *ProjectSchema) document(ctx context.Context) ([]byte, error) {

@@ -48,9 +48,17 @@ func NotInstalled(status *Choice) bool {
 	return value == "planned" || value == "staged"
 }
 
+// RetiredAddress reports whether a NetBox address status says the address is
+// no longer, or not yet, in use: deprecated or reserved.
 func RetiredAddress(status *Choice) bool {
 	value := ChoiceValue(status)
 	return value == "deprecated" || value == "reserved"
+}
+
+// ActiveAddress reports whether a NetBox address status is active, the only
+// status in which an address is one of a host's addresses.
+func ActiveAddress(status *Choice) bool {
+	return ChoiceValue(status) == "active"
 }
 
 // ChoiceValue returns the choice's value, or "" when it is absent.

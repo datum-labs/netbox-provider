@@ -245,7 +245,9 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 	}
 	scope := netbox.Scope{SiteIDs: source.Spec.Scope.SiteIDs}
 	if mapping.Spec.BMC != nil {
-		scope.BMCInterfaceNames = mapping.Spec.BMC.InterfaceNames
+		// The roles whose BMC is written are the servers, whose host
+		// addresses are read as well.
+		scope.BMCInterfaceNames, scope.HostAddressRoles = mapping.Spec.BMC.InterfaceNames, mapping.Spec.BMC.RoleSlugs
 	}
 	if r.PhysicalSourceID != "" && r.PhysicalSourceID == source.Spec.SourceID {
 		scope.PhysicalProfile = true
@@ -303,11 +305,12 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		MappingRevision: mapping.Spec.Revision,
 		Counts:          snapshot.Counts(),
 	}
-	if source.Spec.Mode == netboxv1alpha1.SourceModeCreate {
-		if err := r.checkClaimSchema(ctx); err != nil {
-			holdForClaimSchema(set, err)
-			return ctrl.Result{RequeueAfter: pollInterval}, r.updateStatus(ctx, &source)
-		}
+	// Observe mode writes nothing, so a schema it cannot read only leaves
+	// addresses out of its preview.
+	addresses, err := r.checkClaimSchema(ctx)
+	if source.Spec.Mode == netboxv1alpha1.SourceModeCreate && err != nil {
+		holdForClaimSchema(set, err)
+		return ctrl.Result{RequeueAfter: pollInterval}, r.updateStatus(ctx, &source)
 	}
 	if source.Spec.Mode == netboxv1alpha1.SourceModeCreate && len(status.PendingReleases) > 0 {
 		set(ConditionApplied, metav1.ConditionUnknown, ReasonReleasePending, "checking pending releases before planning writes")
@@ -334,6 +337,8 @@ func (r *NetBoxSourceReconciler) Reconcile(ctx context.Context, req reconcile.Re
 		Held:      held,
 		Reserved:  reserved,
 		NewName:   r.NewName,
+		// Read with the claim schema above.
+		DeviceAddresses: addresses,
 	}
 	if writing {
 		in.ReservationLimit = maxReservedNames

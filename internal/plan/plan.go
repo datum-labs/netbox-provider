@@ -156,6 +156,10 @@ type Input struct {
 	// ReservationLimit, when positive, bounds Reserved plus the names this
 	// plan mints for creates. A create beyond it is deferred.
 	ReservationLimit int
+	// DeviceAddresses says Fleet serves Device.spec.addresses. Without it no
+	// addresses are planned: Fleet would prune a field it does not serve, so
+	// the Device would differ from its plan on every pass.
+	DeviceAddresses bool
 }
 
 // Plan is the result of Build.
@@ -214,9 +218,13 @@ type builder struct {
 	// bmcInterfaceIPs holds, per device, the address records on the
 	// interfaces the mapping names as BMC ports.
 	bmcInterfaceIPs map[int64][]netbox.IPAddress
-	ips             map[int64]netbox.IPAddress
-	components      map[string]owned
-	logical         map[string]bool
+	// bmcInterfaces maps each interface the mapping names as a BMC port to
+	// its device, and interfaces holds every interface record by ID.
+	bmcInterfaces map[int64]int64
+	interfaces    map[int64]netbox.Component
+	ips           map[int64]netbox.IPAddress
+	components    map[string]owned
+	logical       map[string]bool
 	// lanes are the breakout lane interfaces, by source key, and brokenOut
 	// the ports with a cable on one of their lanes; see breakout.go.
 	lanes     map[string]breakout
@@ -266,9 +274,11 @@ func Build(in Input) *Plan {
 	}
 	b.bmcRoles, b.bmcVRFs, b.ips = map[string]bool{}, map[int64]bool{}, map[int64]netbox.IPAddress{}
 	b.bmcInterfaceIPs = map[int64][]netbox.IPAddress{}
-	// bmcInterfaces maps each interface the mapping names as a BMC port to
-	// its device.
 	bmcInterfaces := map[int64]int64{}
+	b.bmcInterfaces, b.interfaces = bmcInterfaces, map[int64]netbox.Component{}
+	for _, i := range in.Snapshot.Components[netbox.CollectionInterfaces] {
+		b.interfaces[i.ID] = i
+	}
 	if in.Mapping.BMC != nil {
 		for _, slug := range in.Mapping.BMC.RoleSlugs {
 			b.bmcRoles[slug] = true
@@ -660,6 +670,13 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	}
 	if parts := b.parts[device.ID]; parts != nil && parts.macNote != "" {
 		note = strings.TrimPrefix(note+"; "+parts.macNote, "; ")
+	}
+	if device.Role != nil && b.bmcRoles[device.Role.Slug] && b.in.DeviceAddresses {
+		var addressNote string
+		spec.Addresses, addressNote = b.hostAddresses(device)
+		if addressNote != "" {
+			note = strings.TrimPrefix(note+"; "+addressNote, "; ")
+		}
 	}
 	c := b.add(fleet.KindDevice, source, display, spec, ref, claimCandidate.Key())
 	if note != "" && c.Action == ActionCreate {

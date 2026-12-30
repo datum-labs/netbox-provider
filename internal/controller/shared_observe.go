@@ -94,11 +94,11 @@ func readShared(ctx context.Context, local, remote client.Reader, pins ObservePi
 	if err != nil {
 		return nil, errors.New("source configuration invalid")
 	}
-	var bmcInterfaceNames []string
+	var addresses netbox.Addresses
 	if mapping.Spec.BMC != nil {
-		bmcInterfaceNames = mapping.Spec.BMC.InterfaceNames
+		addresses = netbox.Addresses{BMCInterfaceNames: mapping.Spec.BMC.InterfaceNames, HostRoles: mapping.Spec.BMC.RoleSlugs}
 	}
-	snapshot, err := reader.ObserveSites(ctx, pins.Sites, pins.Schema, bmcInterfaceNames, time.Now())
+	snapshot, err := reader.ObserveSites(ctx, pins.Sites, pins.Schema, addresses, time.Now())
 	if manager != nil && errors.Is(err, netbox.ErrCredentialsRejected) {
 		manager.rememberRejected(pins.Source, source.Generation, token, max(rejectedCredentialsInterval, interval(source)))
 		return nil, netbox.ErrCredentialsRejected
