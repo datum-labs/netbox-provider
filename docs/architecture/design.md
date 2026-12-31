@@ -1013,8 +1013,8 @@ leaving `active` in NetBox updates the Device and never quarantines it.
   server's Device would not be written at all. A source in `Observe` mode
   that cannot read the schema previews without addresses; one in `Create`
   mode holds, as it does for the claim check. The physical profile's Device
-  schema pins are separate; the `host-addresses` pins cover Fleet with the
-  field, from datum-cloud/fleet#1114 on.
+  schema pins are separate; the `host-addresses` and `observed-spec` pins
+  cover Fleet with the field, from datum-cloud/fleet#1114 on.
 - **Only active addresses are retained.** A host address in any other status
   is dropped at read, so a change among those statuses does not move the
   snapshot digest. A source that lists no `bmc.roleSlugs` reads no host

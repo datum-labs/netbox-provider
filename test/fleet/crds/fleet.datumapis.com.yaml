@@ -689,6 +689,14 @@ spec:
                 type: integer
                 format: int64
                 minimum: 0
+              # The spec the conditions at this generation were computed
+              # against, as a digest of every spec field but addresses.
+              observedSpec:
+                type: object
+                required: [generation, sha256]
+                properties:
+                  generation: {type: integer, format: int64, minimum: 1}
+                  sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
               discovery:
                 type: object
                 properties:
