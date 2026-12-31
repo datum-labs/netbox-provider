@@ -374,3 +374,93 @@ func TestHostAddressesFollowNetBox(t *testing.T) {
 		})
 	}
 }
+
+// A management IP is excluded on every server, not only on the device it
+// manages: recorded on another server's data interface, it would still show
+// that server's customer a management address. The match is on the bare IP,
+// and the server that loses the address is told why.
+func TestManagementAddressOfAnotherDeviceIsOnNoServer(t *testing.T) {
+	const otherServer, otherEth0, mgmt0 = "dcim/devices/1002", int64(2020), int64(2013)
+	v4 := func(address, iface string) fleet.DeviceAddress {
+		return fleet.DeviceAddress{Address: address, Family: fleet.AddressFamilyIPv4, Interface: iface}
+	}
+	tests := []struct {
+		name string
+		ips  []netbox.IPAddress
+		edit func(in *plan.Input)
+		// server and other are the addresses of the fixture server and of
+		// dcim/devices/1002; notes are the host address notes they carry,
+		// empty for none.
+		server, other         []fleet.DeviceAddress
+		serverNote, otherNote string
+	}{
+		{
+			name: "a server's mgmt_only interface address on another server's data interface",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "198.51.100.20/24", "active", 8000),
+				hostIP(9201, "198.51.100.20/24", "active", otherEth0),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+				hostIP(9203, "203.0.113.30/24", "active", otherEth0),
+			},
+			edit: func(in *plan.Input) {
+				idrac := iface(8000, server, "iDRAC", "1000base-t", "")
+				idrac.MgmtOnly = true
+				addComponent(*in, netbox.CollectionInterfaces, idrac)
+			},
+			server:    []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0")},
+			other:     []fleet.DeviceAddress{v4("203.0.113.30/24", "eth0")},
+			otherNote: "host address left out, management address of another device: 198.51.100.20/24",
+		},
+		{
+			name: "a server's out-of-band IP on another server's data interface, at another prefix length",
+			ips: []netbox.IPAddress{
+				hostIP(9201, "192.0.2.10/32", "active", otherEth0),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+				hostIP(9203, "203.0.113.30/24", "active", otherEth0),
+			},
+			server:    []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0")},
+			other:     []fleet.DeviceAddress{v4("203.0.113.30/24", "eth0")},
+			otherNote: "host address left out, management address of another device: 192.0.2.10/32",
+		},
+		{
+			name: "a switch's out-of-band IP and named BMC interface address on a server",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "198.51.100.7/24", "active", mgmt0),
+				hostIP(9201, "198.51.100.7/24", "active", eth0),
+				hostIP(9202, "2001:db8::7/64", "active", eth1),
+				hostIP(9203, "203.0.113.10/24", "active", bond0),
+			},
+			edit:       func(in *plan.Input) { in.Mapping.BMC.InterfaceNames = []string{"mgmt0"} },
+			server:     []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0")},
+			serverNote: "host address left out, management address of another device: 198.51.100.7/24, 2001:db8::7/64",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := addressInput(t, tt.ips...)
+			if tt.edit != nil {
+				tt.edit(&in)
+			}
+			p := plan.Build(in)
+			for _, d := range []struct {
+				source string
+				want   []fleet.DeviceAddress
+				note   string
+			}{
+				{"dcim/devices/1000", tt.server, tt.serverNote},
+				{otherServer, tt.other, tt.otherNote},
+			} {
+				c := candidate(t, p, fleet.KindDevice, d.source)
+				if c.Action != plan.ActionCreate {
+					t.Fatalf("%s %s/%s %s; an address never blocks a Device", d.source, c.Action, c.Reason, c.Message)
+				}
+				if got := field(t, c, "addresses"); (d.want == nil) != (got == nil) || d.want != nil && !equalJSON(got, d.want) {
+					t.Errorf("%s addresses %v, want %v", d.source, got, d.want)
+				}
+				if d.note == "" && strings.Contains(c.Message, "host address") || !strings.Contains(c.Message, d.note) {
+					t.Errorf("%s message %q, want %q", d.source, c.Message, d.note)
+				}
+			}
+		})
+	}
+}

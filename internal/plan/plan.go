@@ -242,11 +242,13 @@ type builder struct {
 	names     map[string]resolution
 	mintedFor map[string]Reservation
 	// hostCandidates and hostInvalid hold, per server, the address records
-	// that may be its host addresses and those that are not valid ones, and
-	// hostServers counts the servers each candidate IP is recorded on; see
-	// hostAddressCandidates.
+	// that may be its host addresses and those that are not valid ones,
+	// hostManagement the addresses left out as another device's management
+	// address, and hostServers counts the servers each candidate IP is
+	// recorded on; see hostAddressCandidates.
 	hostCandidates map[int64][]hostCandidate
 	hostInvalid    map[int64][]string
+	hostManagement map[int64][]string
 	hostServers    map[netip.Addr]int
 }
 

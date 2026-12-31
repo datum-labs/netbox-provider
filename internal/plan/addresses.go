@@ -37,11 +37,15 @@ type hostCandidate struct {
 //   - an address in a VRF the mapping names as a BMC VRF (bmc.vrfIDs).
 //
 // Another record of the IP of an address on the out-of-band IP, a mgmt_only
-// interface or a named interface is left out too, whatever its interface. An
-// address in any other VRF, or in the global table, may be a host address. The
-// primary flag follows the device's primary_ip4 and primary_ip6.
+// interface or a named interface is left out too, whatever its interface, and
+// so is every record of a management IP of any other device in the snapshot,
+// server or not, on any server: a server's management IP recorded on another
+// server's data interface is still a management address. The match is on the
+// bare IP, whatever the prefix length. An address in any other VRF, or in the
+// global table, may be a host address. The primary flag follows the device's
+// primary_ip4 and primary_ip6.
 func (b *builder) hostAddressCandidates() {
-	b.hostCandidates, b.hostInvalid = map[int64][]hostCandidate{}, map[int64][]string{}
+	b.hostCandidates, b.hostInvalid, b.hostManagement = map[int64][]hostCandidate{}, map[int64][]string{}, map[int64][]string{}
 	servers := map[int64]netbox.Device{}
 	for _, device := range b.in.Snapshot.Devices {
 		if device.Role != nil && b.bmcRoles[device.Role.Slug] {
@@ -73,42 +77,88 @@ func (b *builder) hostAddressCandidates() {
 		device, ok := servers[iface.Device.ID]
 		return device, iface, ok
 	}
-	excludedID := map[int64]bool{}
-	excludedIP := map[int64]map[netip.Addr]bool{}
+	// A management address is excluded on every server, not only on the
+	// device it manages: the same IP recorded on another server's data
+	// interface is still a management address, and would show the customer of
+	// that server another device's management network. The owners of each
+	// excluded record and IP are the devices whose management address it is,
+	// so a server is told when it loses an address to another device's.
+	excludedID := map[int64]map[int64]bool{}
+	excludedIP := map[netip.Addr]map[int64]bool{}
+	own := func(set map[int64]bool, device int64) map[int64]bool {
+		if set == nil {
+			set = map[int64]bool{}
+		}
+		set[device] = true
+		return set
+	}
 	exclude := func(device int64, ip netbox.IPAddress) {
-		excludedID[ip.ID] = true
-		if addr, ok := parseAddress(ip.Address); ok {
-			if excludedIP[device] == nil {
-				excludedIP[device] = map[netip.Addr]bool{}
-			}
-			excludedIP[device][addr] = true
+		excludedID[ip.ID] = own(excludedID[ip.ID], device)
+		if addr, ok := parseAddress(strings.TrimSpace(ip.Address)); ok {
+			excludedIP[addr] = own(excludedIP[addr], device)
 		}
 	}
-	for id, device := range servers {
+	// Every device in the snapshot, server or not, has its out-of-band IP and
+	// the addresses on its named BMC interfaces read. Only a server keeps its
+	// interfaces' mgmt_only flag, so an address on another device's mgmt_only
+	// interface that is not its out-of-band IP and not on a named interface
+	// is not in the snapshot to exclude.
+	for _, device := range b.in.Snapshot.Devices {
 		if device.OOBIP != nil && device.OOBIP.ID > 0 {
 			if ip, ok := b.ips[device.OOBIP.ID]; ok {
-				exclude(id, ip)
+				exclude(device.ID, ip)
 			} else {
-				excludedID[device.OOBIP.ID] = true
+				excludedID[device.OOBIP.ID] = own(excludedID[device.OOBIP.ID], device.ID)
 			}
 		}
 	}
 	for _, ip := range b.in.Snapshot.IPAddresses {
-		if device, iface, ok := serverOf(ip); ok && management(iface) {
-			exclude(device.ID, ip)
+		if ip.AssignedObjectType != netbox.ObjectTypeInterface {
+			continue
 		}
+		if iface, ok := b.interfaces[ip.AssignedObjectID]; ok && iface.Device != nil && management(iface) {
+			exclude(iface.Device.ID, ip)
+		}
+	}
+	// another reports whether a set of owners names a device other than the
+	// server.
+	another := func(owners map[int64]bool, server int64) bool {
+		for owner := range owners {
+			if owner != server {
+				return true
+			}
+		}
+		return false
 	}
 	for _, ip := range b.in.Snapshot.IPAddresses {
 		device, iface, ok := serverOf(ip)
-		if !ok || excludedID[ip.ID] || !netbox.ActiveAddress(ip.Status) || ip.VRF != nil && b.bmcVRFs[ip.VRF.ID] {
+		if !ok || !netbox.ActiveAddress(ip.Status) || ip.VRF != nil && b.bmcVRFs[ip.VRF.ID] {
 			continue
 		}
-		prefix, family, ok := hostPrefix(ip.Address)
-		if !ok {
+		prefix, family, valid := hostPrefix(ip.Address)
+		owners := excludedID[ip.ID]
+		if valid {
+			owners = maps.Clone(owners)
+			for owner := range excludedIP[prefix.Addr()] {
+				owners = own(owners, owner)
+			}
+		}
+		if len(owners) > 0 {
+			// A server's own management address on another of its
+			// interfaces is the BMC's, and is left out without a note.
+			if another(owners, device.ID) {
+				dropped := ipRecord(ip.ID)
+				if valid {
+					dropped = prefix.String()
+				}
+				if !slices.Contains(b.hostManagement[device.ID], dropped) {
+					b.hostManagement[device.ID] = append(b.hostManagement[device.ID], dropped)
+				}
+			}
+			continue
+		}
+		if !valid {
 			b.hostInvalid[device.ID] = append(b.hostInvalid[device.ID], ipRecord(ip.ID))
-			continue
-		}
-		if excludedIP[device.ID][prefix.Addr()] {
 			continue
 		}
 		primary := family == fleet.AddressFamilyIPv4 && device.PrimaryIP4 != nil && device.PrimaryIP4.ID == ip.ID ||
@@ -136,9 +186,10 @@ func (b *builder) hostAddressCandidates() {
 // hostAddresses returns a server's Device.spec.addresses, and a note naming
 // the addresses NetBox records that are left out; see hostAddressCandidates
 // for what may be a host address. An address that is not one host address
-// with its prefix length is left out, and so is an address NetBox records
-// more than once on the device, since Fleet allows each address once, and an
-// IP NetBox records on another server too. A device with more addresses than
+// with its prefix length is left out, and so is another device's management
+// address, an address NetBox records more than once on the device, since
+// Fleet allows each address once, and an IP NetBox records on another server
+// too. A device with more addresses than
 // Fleet allows gets none: a truncated list would hide addresses without
 // saying which.
 func (b *builder) hostAddresses(device netbox.Device) ([]fleet.DeviceAddress, string) {
@@ -174,6 +225,9 @@ func (b *builder) hostAddresses(device netbox.Device) ([]fleet.DeviceAddress, st
 	var notes []string
 	if invalid := b.hostInvalid[device.ID]; len(invalid) > 0 {
 		notes = append(notes, "not one host address with its prefix length: "+listed(invalid, 3))
+	}
+	if management := b.hostManagement[device.ID]; len(management) > 0 {
+		notes = append(notes, "management address of another device: "+listed(slices.Sorted(slices.Values(management)), 3))
 	}
 	if len(repeated) > 0 {
 		slices.Sort(repeated)
