@@ -48,9 +48,17 @@ func NotInstalled(status *Choice) bool {
 	return value == "planned" || value == "staged"
 }
 
+// RetiredAddress reports whether a NetBox address status says the address is
+// no longer, or not yet, in use: deprecated or reserved.
 func RetiredAddress(status *Choice) bool {
 	value := ChoiceValue(status)
 	return value == "deprecated" || value == "reserved"
+}
+
+// ActiveAddress reports whether a NetBox address status is active, the only
+// status in which an address is one of a host's addresses.
+func ActiveAddress(status *Choice) bool {
+	return ChoiceValue(status) == "active"
 }
 
 // ChoiceValue returns the choice's value, or "" when it is absent.
@@ -87,6 +95,13 @@ type Component struct {
 	// the primary MAC address object's value (NetBox 4.2 and later), else
 	// the legacy mac_address field. It is empty when NetBox records none.
 	MACAddress string `json:"macAddress,omitempty"`
+	// MgmtOnly is NetBox's mgmt_only flag on an interface: the interface is
+	// for out-of-band management only. It is kept only on an interface of a
+	// device whose host addresses are read (see Addresses.HostRoles), the
+	// one case the plan reads it for, so every other interface, and every
+	// interface of a source that reads no host addresses, retains what it did
+	// before the field existed and its snapshot digest does not move.
+	MgmtOnly bool `json:"mgmt_only,omitempty"`
 }
 
 // UnmarshalJSON reads an interface's MAC from primary_mac_address, falling

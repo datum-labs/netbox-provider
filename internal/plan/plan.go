@@ -13,6 +13,7 @@ package plan
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"slices"
 	"sort"
@@ -156,6 +157,10 @@ type Input struct {
 	// ReservationLimit, when positive, bounds Reserved plus the names this
 	// plan mints for creates. A create beyond it is deferred.
 	ReservationLimit int
+	// DeviceAddresses says Fleet serves Device.spec.addresses. Without it no
+	// addresses are planned: Fleet refuses an apply that sets a field it does
+	// not serve, so the server's Device would not be written at all.
+	DeviceAddresses bool
 }
 
 // Plan is the result of Build.
@@ -214,9 +219,13 @@ type builder struct {
 	// bmcInterfaceIPs holds, per device, the address records on the
 	// interfaces the mapping names as BMC ports.
 	bmcInterfaceIPs map[int64][]netbox.IPAddress
-	ips             map[int64]netbox.IPAddress
-	components      map[string]owned
-	logical         map[string]bool
+	// bmcInterfaces maps each interface the mapping names as a BMC port to
+	// its device, and interfaces holds every interface record by ID.
+	bmcInterfaces map[int64]int64
+	interfaces    map[int64]netbox.Component
+	ips           map[int64]netbox.IPAddress
+	components    map[string]owned
+	logical       map[string]bool
 	// lanes are the breakout lane interfaces, by source key, and brokenOut
 	// the ports with a cable on one of their lanes; see breakout.go.
 	lanes     map[string]breakout
@@ -232,6 +241,15 @@ type builder struct {
 	used      map[string]bool
 	names     map[string]resolution
 	mintedFor map[string]Reservation
+	// hostCandidates and hostInvalid hold, per server, the address records
+	// that may be its host addresses and those that are not valid ones,
+	// hostManagement the addresses left out as another device's management
+	// address, and hostServers counts the servers each IP is recorded on,
+	// from every record before any is left out; see hostAddressCandidates.
+	hostCandidates map[int64][]hostCandidate
+	hostInvalid    map[int64][]string
+	hostManagement map[int64][]string
+	hostServers    map[netip.Addr]int
 }
 
 // Build computes the plan. It never mutates its input.
@@ -266,9 +284,11 @@ func Build(in Input) *Plan {
 	}
 	b.bmcRoles, b.bmcVRFs, b.ips = map[string]bool{}, map[int64]bool{}, map[int64]netbox.IPAddress{}
 	b.bmcInterfaceIPs = map[int64][]netbox.IPAddress{}
-	// bmcInterfaces maps each interface the mapping names as a BMC port to
-	// its device.
 	bmcInterfaces := map[int64]int64{}
+	b.bmcInterfaces, b.interfaces = bmcInterfaces, map[int64]netbox.Component{}
+	for _, i := range in.Snapshot.Components[netbox.CollectionInterfaces] {
+		b.interfaces[i.ID] = i
+	}
 	if in.Mapping.BMC != nil {
 		for _, slug := range in.Mapping.BMC.RoleSlugs {
 			b.bmcRoles[slug] = true
@@ -291,6 +311,9 @@ func Build(in Input) *Plan {
 		if device, ok := bmcInterfaces[ip.AssignedObjectID]; ok && ip.AssignedObjectType == netbox.ObjectTypeInterface {
 			b.bmcInterfaceIPs[device] = append(b.bmcInterfaceIPs[device], ip)
 		}
+	}
+	if in.DeviceAddresses {
+		b.hostAddressCandidates()
 	}
 	b.mapPremises()
 	b.racks()
@@ -660,6 +683,13 @@ func (b *builder) device(source string, device netbox.Device, m netboxv1alpha1.D
 	}
 	if parts := b.parts[device.ID]; parts != nil && parts.macNote != "" {
 		note = strings.TrimPrefix(note+"; "+parts.macNote, "; ")
+	}
+	if device.Role != nil && b.bmcRoles[device.Role.Slug] && b.in.DeviceAddresses {
+		var addressNote string
+		spec.Addresses, addressNote = b.hostAddresses(device)
+		if addressNote != "" {
+			note = strings.TrimPrefix(note+"; "+addressNote, "; ")
+		}
 	}
 	c := b.add(fleet.KindDevice, source, display, spec, ref, claimCandidate.Key())
 	if note != "" && c.Action == ActionCreate {

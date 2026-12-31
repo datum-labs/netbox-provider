@@ -172,7 +172,8 @@ type BMCMapping struct {
 	// out-of-band IP. A device with more than one IPv4 address on these
 	// interfaces, or with one that is not usable, gets no BMC: the
 	// out-of-band IP is not used in its place. Unset uses only the
-	// out-of-band IP.
+	// out-of-band IP. An address on an interface of one of these names, of
+	// any type, is never written as a host address.
 	//
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:items:MinLength=1
@@ -183,7 +184,9 @@ type BMCMapping struct {
 
 	// VRFIDs are NetBox VRFs whose BMC addresses may be used. An address in
 	// the global table (no VRF) is always usable; an address in any other VRF
-	// is never treated as global, and writes no BMC.
+	// is never treated as global, and writes no BMC. These are management
+	// VRFs: an address in one of them is never written as a host address. A
+	// host address may be in the global table or in any VRF not listed.
 	//
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:Minimum=1

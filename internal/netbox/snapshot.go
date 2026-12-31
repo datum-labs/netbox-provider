@@ -112,6 +112,13 @@ type Device struct {
 	Face     *Choice  `json:"face,omitempty"`
 	// OOBIP is the device's out-of-band management address.
 	OOBIP *IPAddressRef `json:"oob_ip,omitempty"`
+	// PrimaryIP4 and PrimaryIP6 are the device's primary addresses, by ID.
+	// They are kept only on a device whose host addresses are read (see
+	// Addresses.HostRoles), so every other device, and every device of a
+	// source that reads no host addresses, retains what it did before the
+	// fields existed and its snapshot digest does not move.
+	PrimaryIP4 *Ref `json:"primary_ip4,omitempty"`
+	PrimaryIP6 *Ref `json:"primary_ip6,omitempty"`
 	// Status is kept only when it says the device is not installed yet (see
 	// NotInstalled), the one case the plan reads it for. Any other status is
 	// dropped, so a source whose devices are all installed retains exactly
@@ -131,9 +138,10 @@ type IPAddressRef struct {
 // AssignedObjectType and AssignedObjectID name what the address is assigned
 // to, such as dcim.interface and an interface ID, and Status is NetBox's
 // status of the address, such as active. The three are kept on a record read
-// as the address of a BMC interface. An out-of-band IP record keeps Status
-// only when it says the address is retired (see RetiredAddress), so a source
-// whose out-of-band IPs are all in service keeps its snapshot digest.
+// as the address of a BMC interface or as an active host address. An
+// out-of-band IP record read as neither keeps Status only when it says the
+// address is retired (see RetiredAddress), so a source whose out-of-band IPs
+// are all in service keeps its snapshot digest.
 type IPAddress struct {
 	ID                 int64   `json:"id"`
 	Address            string  `json:"address,omitempty"`
@@ -194,8 +202,10 @@ type Snapshot struct {
 	Cables      []Cable                `json:"cables"`
 	PowerPanels []PowerPanel           `json:"powerPanels"`
 	PowerFeeds  []PowerFeed            `json:"powerFeeds"`
-	// IPAddresses are the devices' out-of-band IP records, and the records
-	// of the addresses on the interfaces the scope names as BMC interfaces.
+	// IPAddresses are the devices' out-of-band IP records, the records of
+	// the addresses on the interfaces the scope names as BMC interfaces, and
+	// the active addresses on any interface of a device whose host addresses
+	// are read.
 	IPAddresses []IPAddress `json:"ipAddresses"`
 	// Manufacturers and Templates are read only for the device types the
 	// scoped devices use. Templates are keyed by collection.
@@ -239,8 +249,21 @@ type Scope struct {
 	SchemaSHA256    string
 	SiteIDs         []int64
 	// BMCInterfaceNames are the exact names of the interfaces whose
-	// addresses are read. No other interface's addresses are read.
+	// addresses are read as BMC addresses.
 	BMCInterfaceNames []string
+	// HostAddressRoles are the device roles, by slug, whose host addresses
+	// are read: the active addresses on every interface of such a device,
+	// and its primary IPv4 and IPv6 references. No other device's interface
+	// addresses are read, beyond its BMC interfaces.
+	HostAddressRoles []string
+}
+
+// Addresses names the interface addresses a snapshot reads beyond the
+// devices' out-of-band IPs, as Scope.BMCInterfaceNames and
+// Scope.HostAddressRoles do.
+type Addresses struct {
+	BMCInterfaceNames []string
+	HostRoles         []string
 }
 
 func (s Scope) filter(key string) url.Values {
@@ -266,7 +289,7 @@ func (c *Client) Snapshot(ctx context.Context, scope Scope, now time.Time) (*Sna
 	if err != nil {
 		return nil, err
 	}
-	return c.readReferenced(ctx, snapshot, scope.BMCInterfaceNames)
+	return c.readReferenced(ctx, snapshot, Addresses{BMCInterfaceNames: scope.BMCInterfaceNames, HostRoles: scope.HostAddressRoles})
 }
 
 // MaxPinnedSites is the most sites one pinned observation reads. It equals
@@ -292,10 +315,9 @@ func ValidPinnedSites(sites []int64) bool {
 // ObserveSites qualifies the partition of each pinned site independently, in
 // the order given, but reads shared catalog and referenced records once. A
 // partition that fails returns an error and no snapshot, whichever site it
-// is. bmcInterfaceNames are the exact names of the interfaces whose addresses
-// are read, as Scope.BMCInterfaceNames. The shared observation and the shared
-// write both read through it.
-func (c *Client) ObserveSites(ctx context.Context, sites []int64, pin string, bmcInterfaceNames []string, now time.Time) (*Snapshot, error) {
+// is. addresses names the interface addresses read, as Scope does. The shared
+// observation and the shared write both read through it.
+func (c *Client) ObserveSites(ctx context.Context, sites []int64, pin string, addresses Addresses, now time.Time) (*Snapshot, error) {
 	if !ValidPinnedSites(sites) {
 		return nil, errProfile
 	}
@@ -346,7 +368,7 @@ func (c *Client) ObserveSites(ctx context.Context, sites []int64, pin string, bm
 	if err != nil {
 		return nil, err
 	}
-	return c.readReferenced(ctx, combined, bmcInterfaceNames)
+	return c.readReferenced(ctx, combined, addresses)
 }
 
 func (c *Client) readScope(ctx context.Context, scope Scope, now time.Time, seen map[string]map[int64]bool) (*Snapshot, error) {
@@ -445,21 +467,30 @@ func (c *Client) readScope(ctx context.Context, scope Scope, now time.Time, seen
 	return snapshot, nil
 }
 
-func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot, bmcInterfaceNames []string) (*Snapshot, error) {
+func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot, addresses Addresses) (*Snapshot, error) {
 	// Records the scoped devices refer to are read by ID, a bounded number
 	// per request: their out-of-band IPs, the addresses on their BMC
-	// interfaces, and the manufacturers and component templates of the
-	// device types they use.
-	var ipIDs, interfaceIDs, typeIDs, manufacturerIDs []string
-	if len(bmcInterfaceNames) > 0 {
+	// interfaces, the addresses on the interfaces of the devices whose host
+	// addresses are read, and the manufacturers and component templates of
+	// the device types they use.
+	var ipIDs, interfaceIDs, hostIDs, typeIDs, manufacturerIDs []string
+	if len(addresses.BMCInterfaceNames) > 0 {
 		for _, i := range snapshot.Components[CollectionInterfaces] {
-			if slices.Contains(bmcInterfaceNames, i.Name) {
+			if slices.Contains(addresses.BMCInterfaceNames, i.Name) {
 				interfaceIDs = append(interfaceIDs, strconv.FormatInt(i.ID, 10))
 			}
 		}
 	}
+	hosts := map[int64]bool{}
 	usedType, usedManufacturer := map[int64]bool{}, map[int64]bool{}
-	for _, d := range snapshot.Devices {
+	for i := range snapshot.Devices {
+		d := &snapshot.Devices[i]
+		if d.Role != nil && slices.Contains(addresses.HostRoles, d.Role.Slug) {
+			hosts[d.ID] = true
+			hostIDs = append(hostIDs, strconv.FormatInt(d.ID, 10))
+		} else {
+			d.PrimaryIP4, d.PrimaryIP6 = nil, nil
+		}
 		if d.OOBIP != nil && d.OOBIP.ID > 0 {
 			ipIDs = append(ipIDs, strconv.FormatInt(d.OOBIP.ID, 10))
 		}
@@ -492,10 +523,40 @@ func (c *Client) readReferenced(ctx context.Context, snapshot *Snapshot, bmcInte
 	if err != nil {
 		return nil, err
 	}
+	// NetBox's device_id filter selects the addresses assigned to the
+	// device's interfaces, physical or not, so a bond's or a VLAN's address
+	// is read too. One read covers idBatch devices.
+	onHosts, err := listByID[IPAddress](ctx, c, CollectionIPAddresses, "device_id", hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	// An interface keeps its mgmt_only flag only on a device whose host
+	// addresses are read, so no other interface's flag moves the digest.
+	hostInterfaces := map[int64]bool{}
+	for collection, rows := range snapshot.Components {
+		for i := range rows {
+			row := &rows[i]
+			if collection == CollectionInterfaces && row.Device != nil && hosts[row.Device.ID] {
+				hostInterfaces[row.ID] = true
+			} else {
+				row.MgmtOnly = false
+			}
+		}
+	}
+	// Only an active address is a host address, so a host address in any
+	// other status is not retained and a change among those statuses does
+	// not move the digest. Neither does an address on an interface the
+	// snapshot does not hold, such as another member's of a virtual chassis.
+	for _, ip := range onHosts {
+		if ip.AssignedObjectType == ObjectTypeInterface && hostInterfaces[ip.AssignedObjectID] && ActiveAddress(ip.Status) {
+			onInterfaces = append(onInterfaces, ip)
+		}
+	}
 	if len(onInterfaces) > 0 {
-		// An out-of-band IP is often also the address on the BMC interface.
-		// Each record is kept once, with its interface, in ID order, so the
-		// digest does not depend on which read returned it.
+		// An out-of-band IP is often also the address on the BMC interface
+		// or a host address. Each record is kept once, with its interface,
+		// in ID order, so the digest does not depend on which read returned
+		// it.
 		byID := map[int64]IPAddress{}
 		for _, ip := range snapshot.IPAddresses {
 			byID[ip.ID] = ip

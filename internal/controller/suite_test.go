@@ -102,7 +102,7 @@ func preserveDeviceStatus(crds []*apiextensionsv1.CustomResourceDefinition) {
 
 // servedClaimSchema reads the DeviceClaim schema the current test API server
 // publishes in its OpenAPI v3 document.
-func servedClaimSchema() ClaimSchemaChecker {
+func servedClaimSchema() *fleet.ProjectSchema {
 	reader, err := fleet.NewProjectSchema(cfg)
 	Expect(err).NotTo(HaveOccurred())
 	return reader

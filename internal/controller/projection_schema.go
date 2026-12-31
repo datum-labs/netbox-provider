@@ -14,16 +14,27 @@ import (
 )
 
 // ClaimSchemaChecker reports whether Fleet serves the DeviceClaim shape this
-// controller writes. fleet.ProjectSchema implements it.
+// controller writes, and whether its Device has spec.addresses, from one read
+// of the schema Fleet serves. fleet.ProjectSchema implements it.
 type ClaimSchemaChecker interface {
-	CheckClaimSchema(ctx context.Context) error
+	CheckWriteSchema(ctx context.Context) (bool, error)
 }
 
-func (r *NetBoxSourceReconciler) checkClaimSchema(ctx context.Context) error {
-	if r.ClaimSchema == nil {
-		return errors.New("physical Fleet claim schema reader unavailable")
+// checkClaimSchema returns nil when Fleet serves the DeviceClaim this release
+// writes, and whether Fleet serves Device.spec.addresses. Addresses are
+// planned only when it does; see plan.Input.DeviceAddresses.
+func (r *NetBoxSourceReconciler) checkClaimSchema(ctx context.Context) (bool, error) {
+	return checkWriteSchema(ctx, r.ClaimSchema)
+}
+
+// checkWriteSchema is the one read of the served schema that every plan of a
+// Create source uses: the reconcile, the shared write and the shared
+// observation, so each plans addresses exactly when Fleet serves them.
+func checkWriteSchema(ctx context.Context, schema ClaimSchemaChecker) (bool, error) {
+	if schema == nil {
+		return false, errors.New("physical Fleet claim schema reader unavailable")
 	}
-	return r.ClaimSchema.CheckClaimSchema(ctx)
+	return schema.CheckWriteSchema(ctx)
 }
 
 // holdForClaimSchema records that a source writes nothing because Fleet does

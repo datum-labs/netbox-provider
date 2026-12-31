@@ -34,6 +34,8 @@ var pins = []struct {
 	{fleet.RAIDDriveUUIDCompletionProjectSchema, "raid-drive", true},
 	{fleet.ExternalWorkloadProjectSchema, "external-workload", false},
 	{fleet.ExternalWorkloadUUIDCompletionProjectSchema, "external-workload", true},
+	{fleet.HostAddressesProjectSchema, "host-addresses", false},
+	{fleet.HostAddressesUUIDCompletionProjectSchema, "host-addresses", true},
 }
 
 // claimModel lists the pins whose document serves a DeviceClaim that names
@@ -45,6 +47,13 @@ var claimModel = map[string]bool{
 	fleet.ZeroUSideProjectSchema: true, fleet.ZeroUSideUUIDCompletionProjectSchema: true,
 	fleet.RAIDDriveProjectSchema: true, fleet.RAIDDriveUUIDCompletionProjectSchema: true,
 	fleet.ExternalWorkloadProjectSchema: true, fleet.ExternalWorkloadUUIDCompletionProjectSchema: true,
+	fleet.HostAddressesProjectSchema: true, fleet.HostAddressesUUIDCompletionProjectSchema: true,
+}
+
+// hostAddresses lists the pins whose document serves Device.spec.addresses.
+// Addresses are planned only under these.
+var hostAddresses = map[string]bool{
+	fleet.HostAddressesProjectSchema: true, fleet.HostAddressesUUIDCompletionProjectSchema: true,
 }
 
 // Each document qualifies under its own pin and no other.
@@ -84,6 +93,56 @@ func TestProjectSchemaDigests(t *testing.T) {
 	}
 	if _, _, _, err := fleet.ProjectSchemaDigests([]byte(`{"openapi":"3.0.0"}`)); err == nil {
 		t.Fatal("a document without the inventory routes has digests")
+	}
+}
+
+// Addresses are planned only for a Device spec whose addresses have every
+// field this controller writes. The reviewed manifests are read as they are;
+// the partial lists are edited in memory only.
+func TestDeviceAddressesInDocument(t *testing.T) {
+	reviewed, err := json.Marshal(publishedSchema("host-addresses", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if served, err := fleet.DeviceAddressesInDocument(reviewed); err != nil || !served {
+		t.Fatalf("the reviewed Device with addresses: %v %v", served, err)
+	}
+	data, err := json.Marshal(publishedSchema("external-workload", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if served, err := fleet.DeviceAddressesInDocument(data); err != nil || served {
+		t.Fatalf("a reviewed Device without addresses: %v %v", served, err)
+	}
+	with := func(fields ...string) []byte {
+		t.Helper()
+		var document map[string]any
+		if err := json.Unmarshal(data, &document); err != nil {
+			t.Fatal(err)
+		}
+		properties := map[string]any{}
+		for _, field := range fields {
+			properties[field] = map[string]any{"type": "string"}
+		}
+		at := document
+		for _, key := range []string{"components", "schemas", "com.datumapis.fleet.v1alpha1.Device", "properties", "spec", "properties"} {
+			at = at[key].(map[string]any)
+		}
+		at["addresses"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": properties}}
+		out, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if served, err := fleet.DeviceAddressesInDocument(with("address", "family", "interface", "primary")); err != nil || !served {
+		t.Fatalf("a Device with addresses: %v %v", served, err)
+	}
+	if served, err := fleet.DeviceAddressesInDocument(with("address", "family", "primary")); err != nil || served {
+		t.Fatalf("a Device whose addresses have no interface: %v %v", served, err)
+	}
+	if _, err := fleet.DeviceAddressesInDocument([]byte(`{"openapi":"3.0.0"}`)); err == nil {
+		t.Fatal("a document without Device reported its addresses")
 	}
 }
 
@@ -165,6 +224,9 @@ func testQualification(t *testing.T, document *spec3.OpenAPI, accepted string, o
 	claimErr := reader.CheckClaimSchema(t.Context())
 	if want := claimModel[accepted]; (want && claimErr != nil) || (!want && !errors.Is(claimErr, fleet.ErrClaimSchemaPredatesModel)) {
 		t.Fatalf("claim schema: %v", claimErr)
+	}
+	if addresses, err := reader.CheckWriteSchema(t.Context()); addresses != hostAddresses[accepted] || (err == nil) != (claimErr == nil) || err != nil && err.Error() != claimErr.Error() {
+		t.Fatalf("write schema: addresses %v, %v; claim schema: %v", addresses, err, claimErr)
 	}
 	for _, other := range others {
 		check(other, "inventory pin mismatch")

@@ -422,10 +422,10 @@ var _ = Describe("qualified physical projection", func() {
 		writes := len(h.recorder.Applies())
 		fleetBefore := fleetVersions(h)
 		observe := func() (ObserveSummary, error) {
-			return observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+			return observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), h.r.ClaimSchema)
 		}
 		retained := func() []string {
-			observation, err := readShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), nil)
+			observation, err := readShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), nil, false)
 			Expect(err).NotTo(HaveOccurred())
 			var sources []string
 			for _, record := range plan.Build(observation.input).Retained {
@@ -471,7 +471,7 @@ var _ = Describe("qualified physical projection", func() {
 	It("holds a source whose pinned sites are not exactly its scope, and writes nothing", func() {
 		h, pins, mappingRV := ordinaryPinnedSitesFixture(1, 2, 3)
 		reviewed := slices.Clone(pins.Sites)
-		_, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		_, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), h.r.ClaimSchema)
 		Expect(err).NotTo(HaveOccurred(), "the pins that match the scope are readable")
 		// A row that would be an update if any of these pins were accepted.
 		h.server.Set(netbox.CollectionRacks, 103, "name", "Example revised rack")
@@ -484,7 +484,7 @@ var _ = Describe("qualified physical projection", func() {
 				Expect(k8sClient.Update(ctx, source)).To(Succeed())
 			}
 			pins.Sites = pinned
-			_, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+			_, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), h.r.ClaimSchema)
 			Expect(err).To(MatchError("source unavailable or outside pinned scope"), why)
 			// Only the sites differ: the generation and mapping version are current.
 			h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
@@ -509,7 +509,7 @@ var _ = Describe("qualified physical projection", func() {
 		source.Spec.Scope.SiteIDs = []int64{2, 3, 1}
 		Expect(k8sClient.Update(ctx, source)).To(Succeed())
 		pins.Sites = reviewed
-		result, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		result, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), h.r.ClaimSchema)
 		Expect(err).NotTo(HaveOccurred(), "the same sites in another order match")
 		Expect(result.Updates).To(Equal(1))
 		Expect(h.recorder.Applies()).To(HaveLen(writes))
@@ -574,7 +574,7 @@ var _ = Describe("qualified physical projection", func() {
 		Expect(k8sClient.Update(ctx, source)).To(Succeed())
 		source = h.source()
 		heldFor("authority does not match", "the old pins no longer cover the scope")
-		_, err = observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		_, err = observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), h.r.ClaimSchema)
 		Expect(err).To(MatchError("source unavailable or outside pinned scope"))
 		h.r.SharedWrite.Sites = []int64{1, 2, 3}
 		heldFor("authority does not match", "the sites alone are not the reviewed generation")
@@ -593,7 +593,7 @@ var _ = Describe("qualified physical projection", func() {
 		for _, id := range []string{"1013", "1014", "1015"} {
 			created = append(created, name(plan.TypeDevice, id, fleet.KindDeviceClaim), name(plan.TypeDevice, id, fleet.KindDevice))
 		}
-		summary, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client())
+		summary, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), h.r.ClaimSchema)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(summary.Creates).To(Equal(len(created)))
 		Expect(summary.Updates).To(BeZero())
@@ -636,7 +636,7 @@ var _ = Describe("qualified physical projection", func() {
 			})
 		}
 		addresses := func() []int64 {
-			observation, err := readShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), nil)
+			observation, err := readShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), nil, false)
 			Expect(err).NotTo(HaveOccurred())
 			var ids []int64
 			for _, ip := range observation.input.Snapshot.IPAddresses {

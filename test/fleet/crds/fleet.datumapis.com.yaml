@@ -99,7 +99,7 @@ spec:
                     - Facility
                     - RackMembership
                     - RackUnits
-                    - NonRackUnitMount
+                    - ZeroU
                   facilityRef: &id001
                     type: object
                     properties:
@@ -110,18 +110,20 @@ spec:
                     required:
                     - name
                   rackRef: *id001
-                  mount:
+                  side:
                     type: string
-                    minLength: 1
-                    maxLength: 253
+                    enum:
+                    - left
+                    - right
                 x-kubernetes-validations:
                 - rule: 'self.scope == ''Facility'' ? (has(self.facilityRef) && !has(self.rackRef)) : (has(self.rackRef)
                     && !has(self.facilityRef))'
                   message: typed placement requires exactly the reference appropriate to its scope
-                - rule: 'self.scope == ''RackUnits'' ? (has(self.position) && has(self.height) && has(self.face) && !has(self.mount))
-                    : (!has(self.position) && !has(self.height) && !has(self.face) && (self.scope == ''NonRackUnitMount''
-                    ? has(self.mount) : !has(self.mount)))'
-                  message: partial placement cannot assert rack units; non-unit mounts require a mount identifier
+                - rule: 'self.scope == ''RackUnits'' ? (has(self.position) && has(self.height) && has(self.face))
+                    : (!has(self.position) && !has(self.height) && (self.scope == ''ZeroU'' || !has(self.face)))'
+                  message: partial placement cannot assert rack units
+                - rule: '!has(self.side) || (self.scope == ''ZeroU'' && has(self.face))'
+                  message: only a zero-U placement records a side, and a side needs the face it is seen from
               lifecycle:
                 type: string
                 enum:
@@ -260,7 +262,38 @@ spec:
             - rule: '!has(self.lifecycle) || self.lifecycle != ''Retired'' || (has(oldSelf.lifecycle) && oldSelf.lifecycle
                 in [''Decommissioning'', ''Retired''])'
               message: move an Active Device to Decommissioning before Retired
+            - rule: '!has(oldSelf.externalWorkload) || has(self.externalWorkload)'
+              message: a recorded external workload cannot be removed; set its state to Ended
+            - rule: '!has(self.externalWorkload) || (oldSelf.hasValue() && has(oldSelf.value().externalWorkload) ? (self.externalWorkload == oldSelf.value().externalWorkload || self.externalWorkload.revision == oldSelf.value().externalWorkload.revision + 1) : self.externalWorkload.revision == 1)'
+              optionalOldSelf: true
+              message: the first external workload revision must be 1; every change must raise it by exactly one
             properties:
+              externalWorkload:
+                type: object
+                required: [state, revision, reason]
+                description: >-
+                  A workload Fleet did not install, such as a node of a running
+                  cluster. While its state is Running, Fleet refuses staff
+                  operations on the server and gives it to no customer, except by
+                  adoption. It cannot be removed, only moved to Ended.
+                properties:
+                  state:
+                    type: string
+                    enum: [Running, Ended]
+                  revision:
+                    type: integer
+                    minimum: 1
+                    maximum: 2147483647
+                  reason:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+                    pattern: '\S'
+                  reference:
+                    type: string
+                    minLength: 1
+                    maxLength: 1024
+                    pattern: '\S'
               lifecycle:
                 type: string
                 enum: [Active, Decommissioning, Retired]
@@ -288,10 +321,10 @@ spec:
                 type: object
                 required: [revision, observedAt, reason, reference]
                 x-kubernetes-validations:
-                - rule: '(!has(self.position) && !has(self.height) && !has(self.face) && !has(self.fullDepth) && !has(self.mount)) || has(self.rackRef)'
+                - rule: '(!has(self.position) && !has(self.height) && !has(self.face) && !has(self.fullDepth) && !has(self.side)) || has(self.rackRef)'
                   message: rack geometry requires a reported rack
-                - rule: '!has(self.mount) || (!has(self.position) && !has(self.height) && !has(self.face) && !has(self.fullDepth))'
-                  message: non-unit mounts cannot also report unit geometry
+                - rule: '!has(self.side) || (has(self.face) && !has(self.position) && !has(self.height) && !has(self.fullDepth))'
+                  message: a zero-U side needs the face it is seen from and cannot also report unit geometry
                 - rule: '!has(self.position) || !has(self.height) || self.position + self.height <= 101.0'
                   message: reported geometry exceeds supported rack bounds
                 properties:
@@ -342,10 +375,9 @@ spec:
                     enum: [front, rear]
                   fullDepth:
                     type: boolean
-                  mount:
+                  side:
                     type: string
-                    minLength: 1
-                    maxLength: 253
+                    enum: [left, right]
               claimRef:
                 type: object
                 required:
@@ -431,6 +463,46 @@ spec:
                   type: string
                   maxLength: 17
                   pattern: ^([0-9a-f]{2}:){5}[0-9a-f]{2}$
+              # Host IP addresses the importer copies from the inventory
+              # source. Mutable: a renumbering in the source updates them.
+              addresses:
+                type: array
+                maxItems: 32
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - address
+                x-kubernetes-validations:
+                - rule: self.filter(a, a.family == 'IPv4' && has(a.primary) && a.primary).size() <= 1 && self.filter(a, a.family == 'IPv6' && has(a.primary) && a.primary).size() <= 1
+                  message: at most one address of each family is primary
+                items:
+                  type: object
+                  required:
+                  - address
+                  - family
+                  properties:
+                    address:
+                      type: string
+                      minLength: 4
+                      maxLength: 49
+                      # Canonical form, so each address has one spelling
+                      # and the list key stays unique.
+                      x-kubernetes-validations:
+                      - rule: isCIDR(self) && string(cidr(self)) == self
+                        message: address must be one host address with its prefix length in canonical form, such as 203.0.113.10/24 or 2001:db8::10/64
+                    family:
+                      type: string
+                      enum:
+                      - IPv4
+                      - IPv6
+                    interface:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    primary:
+                      type: boolean
+                  x-kubernetes-validations:
+                  - rule: '!isCIDR(self.address) || cidr(self.address).ip().family() == (self.family == ''IPv4'' ? 4 : 6)'
+                    message: family must match the address
               assetTag:
                 type: string
                 minLength: 1
@@ -630,6 +702,22 @@ spec:
                       endpoint: {type: string, maxLength: 2048}
                       secretVersionSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
                       accepted: {type: boolean}
+                  # The power-only read for a server whose custody names an
+                  # allocation. A read from an earlier endpoint does not count.
+                  power:
+                    type: object
+                    required: [state, observedAt, endpoint, systemUUID]
+                    properties:
+                      state: {type: string, maxLength: 63}
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      systemUUID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                      bootOverride:
+                        type: object
+                        required: [enabled]
+                        properties:
+                          enabled: {type: string, maxLength: 63}
+                          target: {type: string, maxLength: 63}
                   tls:
                     type: object
                     required: [observedAt, endpoint, publicKeySHA256]
@@ -695,6 +783,12 @@ spec:
                               maxItems: 16
                               items: {type: string, minLength: 1, maxLength: 63}
                             resetTypesObserved: {type: boolean}
+                            bootOverride:
+                              type: object
+                              required: [enabled]
+                              properties:
+                                enabled: {type: string, maxLength: 63}
+                                target: {type: string, maxLength: 63}
                             networkInterfaces:
                               type: array
                               maxItems: 32
@@ -725,7 +819,16 @@ spec:
                                       capacityBytes: {type: integer, minimum: 0}
                                       encryptionStatus: {type: string, maxLength: 63}
                                       inVolume: {type: boolean}
+                                      behindRAIDController: {type: boolean}
                                       absent: {type: boolean}
+                            processors:
+                              type: object
+                              properties:
+                                model: {type: string, maxLength: 253}
+                                sockets: {type: integer, format: int32, minimum: 0, maximum: 64}
+                                cores: {type: integer, format: int32, minimum: 0, maximum: 8192}
+                                threads: {type: integer, format: int32, minimum: 0, maximum: 16384}
+                            memoryMiB: {type: integer, format: int64, minimum: 0, maximum: 67108864}
               conditions:
                 type: array
                 maxItems: 8
@@ -1467,6 +1570,38 @@ spec:
                     enum:
                     - Full
                     - Half
+              hardware:
+                type: object
+                description: >-
+                  What staff declare this model to be, for display only. It is never
+                  observed, and allocation and matching never read it. Height is
+                  modelShape.heightUnits.
+                properties:
+                  family:
+                    type: string
+                    minLength: 1
+                    maxLength: 32
+                    pattern: '\S'
+                  cpuSockets:
+                    type: integer
+                    format: int32
+                    minimum: 1
+                    maximum: 8
+                  gpus:
+                    type: object
+                    required:
+                    - count
+                    properties:
+                      count:
+                        type: integer
+                        format: int32
+                        minimum: 1
+                        maximum: 64
+                      model:
+                        type: string
+                        minLength: 1
+                        maxLength: 63
+                        pattern: '\S'
               faceplate:
                 type: object
                 required:
@@ -1628,3 +1763,144 @@ spec:
                 is mutable
           status:
             type: object
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: devicehostreports.fleet.datumapis.com
+  annotations:
+    discovery.miloapis.com/parent-contexts: Project
+spec:
+  group: fleet.datumapis.com
+  names:
+    kind: DeviceHostReport
+    listKind: DeviceHostReportList
+    plural: devicehostreports
+    singular: devicehostreport
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Source
+      type: string
+      jsonPath: .spec.source
+    - name: Observed
+      type: date
+      jsonPath: .spec.observedAt
+    schema:
+      openAPIV3Schema:
+        type: object
+        description: What a server's own operating system last reported about its hardware. Evidence for staff, never proof of identity.
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            properties:
+              deviceRef:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$
+                  uid:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                required:
+                - name
+                - uid
+                x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: a report stays with its Device
+              systemUUID:
+                type: string
+                description: SMBIOS UUID the host read, lowercase.
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+              source:
+                type: string
+                enum:
+                - RunningOS
+                - BootImage
+              observedAt:
+                type: string
+                format: date-time
+              networkPorts:
+                type: array
+                description: Physical ports the host sees. Absent means they were not read.
+                maxItems: 64
+                items:
+                  type: object
+                  description: One physical port. An absent value was not reported and is unknown.
+                  properties:
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    macAddress:
+                      type: string
+                      description: Permanent address, lowercase and colon-separated.
+                      maxLength: 17
+                      pattern: ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$
+                    pciAddress:
+                      type: string
+                      description: Domain, bus, device and function. Linux numbers the domains behind some controllers with more than four digits.
+                      pattern: ^[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$
+                    vendorID:
+                      type: string
+                      pattern: ^[0-9a-f]{4}$
+                    deviceID:
+                      type: string
+                      pattern: ^[0-9a-f]{4}$
+                    model:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    driver:
+                      type: string
+                      minLength: 1
+                      maxLength: 63
+                    firmware:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                    speedMbps:
+                      type: integer
+                      format: int64
+                      minimum: 1
+                      maximum: 100000000
+                    linkUp:
+                      type: boolean
+                  required:
+                  - name
+                  - macAddress
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-validations:
+                - rule: self.all(p, self.exists_one(q, q.macAddress == p.macAddress))
+                  message: each port has its own MAC address
+            required:
+            - deviceRef
+            - systemUUID
+            - source
+            - observedAt
+            x-kubernetes-validations:
+            - rule: self.observedAt >= oldSelf.observedAt
+              message: an older report cannot replace a newer one
+          status:
+            type: object
+        required:
+        - spec
+        x-kubernetes-validations:
+        - rule: self.metadata.name == self.spec.deviceRef.name
+          message: a report is named after its Device

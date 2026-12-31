@@ -67,6 +67,13 @@ const (
 	// ExternalWorkloadUUIDCompletionProjectSchema is
 	// ExternalWorkloadProjectSchema with the Device UUID completion patch.
 	ExternalWorkloadUUIDCompletionProjectSchema = "d4a0c28cd4d1ff3aad35cf2f1b8cf91a36edf9a564c0557a0e651acf3f001527"
+	// HostAddressesProjectSchema is Fleet main at 014d231e, the merge of
+	// datum-cloud/fleet#1114: a Device's spec lists its host addresses, which
+	// this controller writes, and its status records a power-only read.
+	HostAddressesProjectSchema = "1c7af6508021e69a9d341d49dd270982b587d9447a6023ec36887fd4bd42d625"
+	// HostAddressesUUIDCompletionProjectSchema is HostAddressesProjectSchema
+	// with the Device UUID completion patch.
+	HostAddressesUUIDCompletionProjectSchema = "482fae4f349f9d95ef34b6705533bc71098ca0f0083827deb6ff349432d6a82e"
 )
 
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
@@ -92,6 +99,8 @@ var reviewedPins = map[string][2]string{
 	RAIDDriveUUIDCompletionProjectSchema:        {"50d5e79dcea4634fe2b3ef735ad42e9958a75d415225cac1162bbdd634a28171", kubernetesMetadata},
 	ExternalWorkloadProjectSchema:               {"f2c95b78fe10665138540536fdeb4747c8fb72e041347fb59b6e712f918eba23", kubernetesMetadata},
 	ExternalWorkloadUUIDCompletionProjectSchema: {"91e6573f442e88992010676d624849c406fd1e1de6115299ee8c816e927228fd", kubernetesMetadata},
+	HostAddressesProjectSchema:                  {"858931e37fc0ad7591a0ff1b2a6645f7a8a6ad9cb91f058efe1c163a11d5281d", kubernetesMetadata},
+	HostAddressesUUIDCompletionProjectSchema:    {"c0156051be66ebe811f27254f2c380b943ba3e24ca6003b6a2138abcff38e9dd", kubernetesMetadata},
 }
 
 type ProjectSchema struct {
@@ -146,10 +155,65 @@ func (reader *ProjectSchema) CheckClaimSchema(ctx context.Context) error {
 
 // CheckClaimDocument is CheckClaimSchema for a document already read.
 func CheckClaimDocument(data []byte) error {
+	spec, err := servedSpec(data, KindDeviceClaim)
+	if err != nil {
+		return err
+	}
+	if spec["deviceTypeRef"] == nil || spec["expectedIdentity"] != nil {
+		return ErrClaimSchemaPredatesModel
+	}
+	return nil
+}
+
+// CheckWriteSchema reads the document Fleet serves once. It checks the
+// DeviceClaim as CheckClaimSchema does, and reports whether the Device spec
+// has the addresses this controller writes, as DeviceAddressesInDocument
+// does. The report holds whenever the document was read and its Device found,
+// even when the claim check fails.
+func (reader *ProjectSchema) CheckWriteSchema(ctx context.Context) (bool, error) {
+	if reader == nil {
+		return false, errors.New(diagnostic + "reader unavailable")
+	}
+	data, err := reader.document(ctx)
+	if err != nil {
+		return false, err
+	}
+	addresses, err := DeviceAddressesInDocument(data)
+	if err != nil {
+		return false, err
+	}
+	return addresses, CheckClaimDocument(data)
+}
+
+// DeviceAddressesInDocument reports whether the Device spec a served document
+// describes has addresses, each with the address, family, interface and
+// primary fields this controller writes. A Fleet without them refuses an
+// apply that sets the field.
+func DeviceAddressesInDocument(data []byte) (bool, error) {
+	spec, err := servedSpec(data, KindDevice)
+	if err != nil {
+		return false, err
+	}
+	addresses := objectAt(spec, "addresses")
+	if addresses == nil {
+		return false, nil
+	}
+	item := objectAt(addresses, "items", "properties")
+	for _, field := range []string{"address", "family", "interface", "primary"} {
+		if item[field] == nil {
+			return false, nil
+		}
+	}
+	return addresses["type"] == "array", nil
+}
+
+// servedSpec returns the spec properties of the one component of a served
+// document whose GVK is kind's.
+func servedSpec(data []byte, kind string) (map[string]any, error) {
 	var document map[string]any
 	problems, err := strictjson.UnmarshalStrict(data, &document)
 	if err != nil || len(problems) != 0 {
-		return errors.New(diagnostic + "invalid JSON document")
+		return nil, errors.New(diagnostic + "invalid JSON document")
 	}
 	var spec map[string]any
 	found := 0
@@ -157,19 +221,16 @@ func CheckClaimDocument(data []byte) error {
 		component, _ := raw.(map[string]any)
 		gvks, _ := component["x-kubernetes-group-version-kind"].([]any)
 		for _, rawGVK := range gvks {
-			if gvk, _ := rawGVK.(map[string]any); exactGVK(gvk, KindDeviceClaim) {
+			if gvk, _ := rawGVK.(map[string]any); exactGVK(gvk, kind) {
 				spec = objectAt(component, "properties", "spec", "properties")
 				found++
 			}
 		}
 	}
 	if found != 1 || spec == nil {
-		return errors.New(diagnostic + "DeviceClaim schema not found")
+		return nil, errors.New(diagnostic + kind + " schema not found")
 	}
-	if spec["deviceTypeRef"] == nil || spec["expectedIdentity"] != nil {
-		return ErrClaimSchemaPredatesModel
-	}
-	return nil
+	return spec, nil
 }
 
 func (reader *ProjectSchema) document(ctx context.Context) ([]byte, error) {

@@ -21,6 +21,7 @@ The schema is Fleet's target inventory schema from
 | [datum-cloud/fleet#110](https://github.com/datum-cloud/fleet/pull/110) | Merged | `identity.unidentified` and `identity.unidentifiedReason`: a Device with no recorded hardware identity. A Fleet deployment without it rejects such Devices, so they are quarantined and their cables blocked. |
 | [datum-cloud/fleet#373](https://github.com/datum-cloud/fleet/pull/373) | Merged into `feat/manual-inventory-records` | A Cable end's `breakoutLane`. A Fleet deployment without it prunes the field: a cable on a breakout lane then lands as a whole-port end, a NetBox cable joining two lanes of one port is rejected as one termination used twice, and those Cables are re-applied on every reconcile. |
 | [datum-cloud/fleet#682](https://github.com/datum-cloud/fleet/pull/682) | Merged into `main`, not yet in a release | A DeviceClaim names its DeviceType in `deviceTypeRef` and its serial in `expectedSerial`, replacing `expectedIdentity`. Fleet's admission refuses a claim whose DeviceType does not exist or, for `RackUnits` placement, records another height. A Fleet deployment without it requires `expectedIdentity`. Before any write, a source in `Create` mode reads the DeviceClaim schema Fleet serves; until it has `deviceTypeRef` and no `expectedIdentity`, the source writes nothing and reports `ClaimSchemaUnqualified`. |
+| [datum-cloud/fleet#1114](https://github.com/datum-cloud/fleet/pull/1114) | Merged into `main`, not yet in a release | A Device's `spec.addresses`, its host addresses: at most 32, keyed by canonical CIDR `address`, each with its `family`, optional `interface` and `primary`. A Fleet deployment without it refuses an apply that sets the field. The same read as the DeviceClaim check says whether Fleet serves the field; until it does, no addresses are planned and everything else is written as before. |
 
 The DeviceClaim check reads Fleet's project OpenAPI v3 document for
 `fleet.datumapis.com/v1alpha1`, which every authenticated caller may read. It
@@ -47,7 +48,11 @@ expected facts for discovery to compare. A Device in a role the mapping
 lists also gets `spec.bmc.endpoint` from the address on its NetBox BMC
 interface, or else from its out-of-band IP. That copy is interim: Fleet assigns out-of-band BMC addresses to Networking/IPAM, and
 datum-cloud/fleet#132 tracks replacing it with a reference to an IPAM-issued
-address.
+address. A Device in such a role also gets its host addresses in
+`spec.addresses`, the active NetBox addresses on its interfaces other than
+its management addresses (the out-of-band IP, `mgmt_only` and BMC
+interfaces, and BMC VRFs, in any VRF) and any other device's management IP, once Fleet serves that field. Fleet keeps them mutable, so a
+renumbering in NetBox is an ordinary update.
 
 Every write is a server-side apply as field manager `netbox-provider`, never
 forced, holding only those fields and this controller's labels and

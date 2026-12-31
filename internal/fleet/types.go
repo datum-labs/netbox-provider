@@ -60,7 +60,7 @@ var MapLists = map[string]map[string][]string{
 	KindPowerFeed:   {"spec.terminations": {"id"}},
 	KindDeviceType:  {"spec.componentTemplates": {"id"}, "spec.faceplate.banks": {"id"}},
 	KindDeviceClaim: {"spec.cableRefs": {"name"}},
-	KindDevice:      {"spec.components": {"id"}, "spec.interfaces": {"name"}},
+	KindDevice:      {"spec.addresses": {"address"}, "spec.components": {"id"}, "spec.interfaces": {"name"}},
 	KindCable:       {"spec.lanes": {"id"}},
 }
 
@@ -152,6 +152,30 @@ type DeviceSpec struct {
 	Components        []Component        `json:"components,omitempty"`
 	InternalMappings  []InternalMapping  `json:"internalMappings,omitempty"`
 	Interfaces        []Interface        `json:"interfaces,omitempty"`
+	// Addresses are the host's IP addresses. Unlike identity they are not
+	// evidence of the hardware, and Fleet keeps them mutable.
+	Addresses []DeviceAddress `json:"addresses,omitempty"`
+}
+
+// Address families of a DeviceAddress.
+const (
+	AddressFamilyIPv4 = "IPv4"
+	AddressFamilyIPv6 = "IPv6"
+)
+
+// MaxDeviceAddresses is Fleet's limit on a Device's addresses.
+const MaxDeviceAddresses = 32
+
+// DeviceAddress is one Device.spec.addresses[] entry: a host address with its
+// prefix length in canonical CIDR form, its family, the name of the interface
+// carrying it, which may be a bond or a VLAN, and whether it is the host's
+// primary address of its family. Fleet allows each address once and at most
+// one primary per family.
+type DeviceAddress struct {
+	Address   string `json:"address"`
+	Family    string `json:"family"`
+	Interface string `json:"interface,omitempty"`
+	Primary   bool   `json:"primary,omitempty"`
 }
 
 // Interface is the written subset of Device.spec.interfaces[]: a network

@@ -217,6 +217,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	filtered := filter(records, collection, query)
+	if devices := query["device_id"]; collection == "ipam/ip-addresses" && len(devices) > 0 {
+		filtered = s.onDevices(records, devices)
+	}
 	if sites := query["site_id"]; s.throughDevices && len(sites) > 0 {
 		filtered = s.throughDevice(filtered, collection, sites)
 	}
@@ -274,6 +277,24 @@ func (s *Server) throughDevice(records []map[string]any, collection string, site
 	for _, row := range records {
 		if in(row) {
 			out = append(out, row)
+		}
+	}
+	return out
+}
+
+// onDevices keeps the addresses assigned to an interface of one of devices,
+// as NetBox's device_id filter on addresses does.
+func (s *Server) onDevices(records []map[string]any, devices []string) []map[string]any {
+	interfaces := map[string]bool{}
+	for _, i := range s.data["dcim/interfaces"] {
+		if ref, _ := i["device"].(map[string]any); ref != nil && slices.Contains(devices, fmt.Sprint(ref["id"])) {
+			interfaces[fmt.Sprint(i["id"])] = true
+		}
+	}
+	out := []map[string]any{}
+	for _, record := range records {
+		if record["assigned_object_type"] == "dcim.interface" && interfaces[fmt.Sprint(record["assigned_object_id"])] {
+			out = append(out, record)
 		}
 	}
 	return out

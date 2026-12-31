@@ -300,7 +300,10 @@ kubectl -n "$MANAGER_NAMESPACE" exec deploy/netbox-provider-manager -c manager -
 `1,2,3`. A list that leaves out a scoped site, names a site outside the
 scope, repeats a site or is empty is rejected before any read.
 
-The command qualifies project OpenAPI without a CRD fallback. It qualifies
+The command qualifies project OpenAPI without a CRD fallback. It reads the
+served schema as the shared write does: it fails where the write would hold for
+an unqualified DeviceClaim, and plans Device addresses exactly when Fleet
+serves them, so a converged source reports no address updates. It qualifies
 and checks NetBox rows separately for each site, rejecting overlapping local
 IDs. Only after every site succeeds does it read catalog and referenced data for
 the union and run the production planner once against the whole Fleet namespace.
