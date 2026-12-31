@@ -244,8 +244,8 @@ type builder struct {
 	// hostCandidates and hostInvalid hold, per server, the address records
 	// that may be its host addresses and those that are not valid ones,
 	// hostManagement the addresses left out as another device's management
-	// address, and hostServers counts the servers each candidate IP is
-	// recorded on; see hostAddressCandidates.
+	// address, and hostServers counts the servers each IP is recorded on,
+	// from every record before any is left out; see hostAddressCandidates.
 	hostCandidates map[int64][]hostCandidate
 	hostInvalid    map[int64][]string
 	hostManagement map[int64][]string

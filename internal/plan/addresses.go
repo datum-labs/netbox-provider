@@ -37,13 +37,19 @@ type hostCandidate struct {
 //   - an address in a VRF the mapping names as a BMC VRF (bmc.vrfIDs).
 //
 // Another record of the IP of an address on the out-of-band IP, a mgmt_only
-// interface or a named interface is left out too, whatever its interface, and
-// so is every record of a management IP of any other device in the snapshot,
-// server or not, on any server: a server's management IP recorded on another
-// server's data interface is still a management address. The match is on the
-// bare IP, whatever the prefix length. An address in any other VRF, or in the
-// global table, may be a host address. The primary flag follows the device's
-// primary_ip4 and primary_ip6.
+// interface, a named interface or in a BMC VRF is left out too, whatever its
+// interface or VRF, and so is every record of a management IP of any other
+// device in the snapshot, server or not, on any server: a server's management
+// IP recorded on another server's data interface is still a management
+// address. The match is on the bare IP, whatever the prefix length or VRF, so
+// a management VRF's IP reused in another VRF or the global table is never a
+// host address. Any other address in the global table or in a VRF not listed
+// may be a host address. The primary flag follows the device's primary_ip4
+// and primary_ip6.
+//
+// The servers each IP is on are counted from every record of it on a server
+// interface, before any record is left out, so a record left out as
+// management, inactive or invalid still keeps its IP off every other server.
 func (b *builder) hostAddressCandidates() {
 	b.hostCandidates, b.hostInvalid, b.hostManagement = map[int64][]hostCandidate{}, map[int64][]string{}, map[int64][]string{}
 	servers := map[int64]netbox.Device{}
@@ -59,10 +65,11 @@ func (b *builder) hostAddressCandidates() {
 	if b.in.Mapping.BMC != nil {
 		names = b.in.Mapping.BMC.InterfaceNames
 	}
-	// management reports whether the interface is a management port: one
-	// NetBox marks mgmt_only, or one the mapping names as a BMC interface.
-	management := func(iface netbox.Component) bool {
-		return iface.MgmtOnly || slices.Contains(names, iface.Name)
+	// management reports whether an address record on the interface is a
+	// management address: the interface is one NetBox marks mgmt_only or one
+	// the mapping names as a BMC interface, or the record is in a BMC VRF.
+	management := func(iface netbox.Component, ip netbox.IPAddress) bool {
+		return iface.MgmtOnly || slices.Contains(names, iface.Name) || ip.VRF != nil && b.bmcVRFs[ip.VRF.ID]
 	}
 	// serverOf is the server an address record is assigned to an interface
 	// of, and that interface.
@@ -100,9 +107,10 @@ func (b *builder) hostAddressCandidates() {
 	}
 	// Every device in the snapshot, server or not, has its out-of-band IP and
 	// the addresses on its named BMC interfaces read. Only a server keeps its
-	// interfaces' mgmt_only flag, so an address on another device's mgmt_only
-	// interface that is not its out-of-band IP and not on a named interface
-	// is not in the snapshot to exclude.
+	// interfaces' mgmt_only flag and its other interface addresses, so an
+	// address on another device's mgmt_only interface or in a BMC VRF that is
+	// not its out-of-band IP and not on a named interface is not in the
+	// snapshot to exclude.
 	for _, device := range b.in.Snapshot.Devices {
 		if device.OOBIP != nil && device.OOBIP.ID > 0 {
 			if ip, ok := b.ips[device.OOBIP.ID]; ok {
@@ -116,7 +124,7 @@ func (b *builder) hostAddressCandidates() {
 		if ip.AssignedObjectType != netbox.ObjectTypeInterface {
 			continue
 		}
-		if iface, ok := b.interfaces[ip.AssignedObjectID]; ok && iface.Device != nil && management(iface) {
+		if iface, ok := b.interfaces[ip.AssignedObjectID]; ok && iface.Device != nil && management(iface, ip) {
 			exclude(iface.Device.ID, ip)
 		}
 	}
@@ -130,9 +138,28 @@ func (b *builder) hostAddressCandidates() {
 		}
 		return false
 	}
+	// An IP recorded on more than one server is no one server's address: it
+	// may be shared, such as a virtual IP, or a record may be wrong. Every
+	// record on a server interface the snapshot keeps is counted, by its bare
+	// IP, before anything below leaves a record out, so one server's
+	// management, inactive or invalid record of an IP still keeps it off
+	// another server. The snapshot keeps an inactive record only on a named
+	// BMC interface; it drops a server's other inactive addresses at read.
+	b.hostServers = map[netip.Addr]int{}
+	onServers := map[netip.Addr]map[int64]bool{}
+	for _, ip := range b.in.Snapshot.IPAddresses {
+		device, _, ok := serverOf(ip)
+		if !ok {
+			continue
+		}
+		if addr, ok := parseAddress(strings.TrimSpace(ip.Address)); ok && !onServers[addr][device.ID] {
+			onServers[addr] = own(onServers[addr], device.ID)
+			b.hostServers[addr]++
+		}
+	}
 	for _, ip := range b.in.Snapshot.IPAddresses {
 		device, iface, ok := serverOf(ip)
-		if !ok || !netbox.ActiveAddress(ip.Status) || ip.VRF != nil && b.bmcVRFs[ip.VRF.ID] {
+		if !ok || !netbox.ActiveAddress(ip.Status) {
 			continue
 		}
 		prefix, family, valid := hostPrefix(ip.Address)
@@ -168,18 +195,6 @@ func (b *builder) hostAddressCandidates() {
 			address.Interface = iface.Name
 		}
 		b.hostCandidates[device.ID] = append(b.hostCandidates[device.ID], hostCandidate{address, prefix.Addr()})
-	}
-	// An IP recorded on more than one server is no one server's address: it
-	// may be shared, such as a virtual IP, or a record may be wrong.
-	b.hostServers = map[netip.Addr]int{}
-	for _, device := range slices.Sorted(maps.Keys(b.hostCandidates)) {
-		seen := map[netip.Addr]bool{}
-		for _, c := range b.hostCandidates[device] {
-			if !seen[c.addr] {
-				seen[c.addr] = true
-				b.hostServers[c.addr]++
-			}
-		}
 	}
 }
 

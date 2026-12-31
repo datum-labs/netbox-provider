@@ -51,7 +51,7 @@ datum-cloud/fleet#132 tracks replacing it with a reference to an IPAM-issued
 address. A Device in such a role also gets its host addresses in
 `spec.addresses`, the active NetBox addresses on its interfaces other than
 its management addresses (the out-of-band IP, `mgmt_only` and BMC
-interfaces, and BMC VRFs) and any other device's management IP, once Fleet serves that field. Fleet keeps them mutable, so a
+interfaces, and BMC VRFs, in any VRF) and any other device's management IP, once Fleet serves that field. Fleet keeps them mutable, so a
 renumbering in NetBox is an ordinary update.
 
 Every write is a server-side apply as field manager `netbox-provider`, never

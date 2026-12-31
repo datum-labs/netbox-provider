@@ -30,6 +30,15 @@ func hostIP(id int64, address, status string, iface int64) netbox.IPAddress {
 	return ip
 }
 
+// setVRF puts the address record id in the VRF vrf.
+func setVRF(in plan.Input, id, vrf int64) {
+	for i := range in.Snapshot.IPAddresses {
+		if in.Snapshot.IPAddresses[i].ID == id {
+			in.Snapshot.IPAddresses[i].VRF = &netbox.Ref{ID: vrf}
+		}
+	}
+}
+
 // addressInput is the fixture input against a Fleet that serves addresses,
 // with ips added to the snapshot.
 func addressInput(t *testing.T, ips ...netbox.IPAddress) plan.Input {
@@ -159,6 +168,29 @@ func TestHostAddresses(t *testing.T) {
 				}
 			},
 			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false), v4("203.0.113.20/24", "eth1", false)},
+		},
+		{
+			// A BMC VRF's IP is a management IP, so the same IP in the
+			// global table, or in a VRF not listed, is one too.
+			name: "an IP in a BMC VRF is a management address in any VRF and in the global table",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "198.51.100.20/24", "active", bond0),
+				hostIP(9201, "198.51.100.20/24", "active", eth1),
+				hostIP(9202, "198.51.100.20/32", "active", eth0),
+				hostIP(9203, "203.0.113.10/24", "active", bond0),
+			},
+			edit: func(in *plan.Input) {
+				in.Mapping.BMC.VRFIDs = []int64{30}
+				for i := range in.Snapshot.IPAddresses {
+					switch in.Snapshot.IPAddresses[i].ID {
+					case 9200:
+						in.Snapshot.IPAddresses[i].VRF = &netbox.Ref{ID: 30}
+					case 9202:
+						in.Snapshot.IPAddresses[i].VRF = &netbox.Ref{ID: 31}
+					}
+				}
+			},
+			want: []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0", false)},
 		},
 		{
 			name: "only an active address is a host address",
@@ -306,6 +338,61 @@ func TestAddressOnTwoServersIsOnNeither(t *testing.T) {
 	}
 }
 
+// The servers an IP is on are counted from every record of it on a server
+// interface, before any record is left out, so a record that is not itself
+// a host address still keeps the IP off every other server.
+func TestAddressOnTwoServersIsCountedBeforeAnyExclusion(t *testing.T) {
+	const otherEth0 = int64(2020)
+	tests := []struct {
+		name string
+		// record is the fixture server's record of 203.0.113.50, which it
+		// does not list as a host address.
+		record     netbox.IPAddress
+		edit       func(in *plan.Input)
+		serverNote string
+	}{
+		{name: "without a prefix length", record: hostIP(9200, "203.0.113.50", "active", eth1), serverNote: "not one host address with its prefix length: ip-addresses-9200"},
+		{name: "not active", record: hostIP(9200, "203.0.113.50/24", "deprecated", eth1)},
+		{name: "in a BMC VRF", record: hostIP(9200, "203.0.113.50/24", "active", eth1), edit: func(in *plan.Input) {
+			in.Mapping.BMC.VRFIDs = []int64{30}
+			setVRF(*in, 9200, 30)
+		}},
+		{name: "on a mgmt_only interface", record: hostIP(9200, "203.0.113.50/24", "active", 8000), edit: func(in *plan.Input) {
+			idrac := iface(8000, server, "iDRAC", "1000base-t", "")
+			idrac.MgmtOnly = true
+			addComponent(*in, netbox.CollectionInterfaces, idrac)
+		}},
+		{name: "on a named BMC interface", record: hostIP(9200, "203.0.113.50/24", "active", 8000), edit: func(in *plan.Input) {
+			addComponent(*in, netbox.CollectionInterfaces, iface(8000, server, "bmc0", "virtual", ""))
+			in.Mapping.BMC.InterfaceNames = []string{"bmc0"}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := addressInput(t, tt.record, hostIP(9201, "203.0.113.50/24", "active", otherEth0), hostIP(9202, "203.0.113.30/24", "active", otherEth0))
+			if tt.edit != nil {
+				tt.edit(&in)
+			}
+			p := plan.Build(in)
+			c := candidate(t, p, fleet.KindDevice, "dcim/devices/1002")
+			want := []fleet.DeviceAddress{{Address: "203.0.113.30/24", Family: fleet.AddressFamilyIPv4, Interface: "eth0"}}
+			if got := field(t, c, "addresses"); !equalJSON(got, want) {
+				t.Errorf("dcim/devices/1002 addresses %v, want %v", got, want)
+			}
+			if !strings.Contains(c.Message, "203.0.113.50/24") {
+				t.Errorf("dcim/devices/1002 message %q names no left-out 203.0.113.50/24", c.Message)
+			}
+			s := candidate(t, p, fleet.KindDevice, "dcim/devices/1000")
+			if got := field(t, s, "addresses"); got != nil {
+				t.Errorf("dcim/devices/1000 addresses %v, want none", got)
+			}
+			if tt.serverNote == "" && strings.Contains(s.Message, "host address") || !strings.Contains(s.Message, tt.serverNote) {
+				t.Errorf("dcim/devices/1000 message %q, want %q", s.Message, tt.serverNote)
+			}
+		})
+	}
+}
+
 func TestMoreHostAddressesThanFleetAllowsWritesNone(t *testing.T) {
 	var ips []netbox.IPAddress
 	for i := range 33 {
@@ -410,6 +497,56 @@ func TestManagementAddressOfAnotherDeviceIsOnNoServer(t *testing.T) {
 			server:    []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0")},
 			other:     []fleet.DeviceAddress{v4("203.0.113.30/24", "eth0")},
 			otherNote: "host address left out, management address of another device: 198.51.100.20/24",
+		},
+		{
+			name: "a server's mgmt_only iDRAC address on another server's data interface",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "203.0.113.50/24", "active", 8000),
+				hostIP(9201, "203.0.113.50/24", "active", otherEth0),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+				hostIP(9203, "203.0.113.30/24", "active", otherEth0),
+			},
+			edit: func(in *plan.Input) {
+				idrac := iface(8000, server, "iDRAC", "1000base-t", "")
+				idrac.MgmtOnly = true
+				addComponent(*in, netbox.CollectionInterfaces, idrac)
+			},
+			server:    []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0")},
+			other:     []fleet.DeviceAddress{v4("203.0.113.30/24", "eth0")},
+			otherNote: "host address left out, management address of another device: 203.0.113.50/24",
+		},
+		{
+			name: "a server's BMC VRF address on another server's data interface in the global table",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "203.0.113.50/24", "active", eth1),
+				hostIP(9201, "203.0.113.50/24", "active", otherEth0),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+				hostIP(9203, "203.0.113.30/24", "active", otherEth0),
+			},
+			edit: func(in *plan.Input) {
+				in.Mapping.BMC.VRFIDs = []int64{30}
+				setVRF(*in, 9200, 30)
+			},
+			server:    []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0")},
+			other:     []fleet.DeviceAddress{v4("203.0.113.30/24", "eth0")},
+			otherNote: "host address left out, management address of another device: 203.0.113.50/24",
+		},
+		{
+			name: "a server's BMC VRF address on another server's data interface in a VRF not listed",
+			ips: []netbox.IPAddress{
+				hostIP(9200, "203.0.113.50/24", "active", eth1),
+				hostIP(9201, "203.0.113.50/32", "active", otherEth0),
+				hostIP(9202, "203.0.113.10/24", "active", bond0),
+				hostIP(9203, "203.0.113.30/24", "active", otherEth0),
+			},
+			edit: func(in *plan.Input) {
+				in.Mapping.BMC.VRFIDs = []int64{30}
+				setVRF(*in, 9200, 30)
+				setVRF(*in, 9201, 31)
+			},
+			server:    []fleet.DeviceAddress{v4("203.0.113.10/24", "bond0")},
+			other:     []fleet.DeviceAddress{v4("203.0.113.30/24", "eth0")},
+			otherNote: "host address left out, management address of another device: 203.0.113.50/32",
 		},
 		{
 			name: "a server's out-of-band IP on another server's data interface, at another prefix length",
