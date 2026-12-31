@@ -51,11 +51,7 @@ func (r *NetBoxSourceReconciler) reconcileShared(ctx context.Context, source *ap
 	}
 	// The write and its verification plan addresses alike.
 	read := func() (*sharedObservation, error) {
-		obs, err := readShared(ctx, r.APIReader, r.Fleet, pins.ObservePins, r.HTTPClient, r)
-		if obs != nil {
-			obs.input.DeviceAddresses = addresses
-		}
-		return obs, err
+		return readShared(ctx, r.APIReader, r.Fleet, pins.ObservePins, r.HTTPClient, r, addresses)
 	}
 	obs, err := read()
 	if err != nil {

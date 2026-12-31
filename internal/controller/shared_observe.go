@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -47,12 +48,20 @@ func (pins ObservePins) sitesMatch(scope []int64) bool {
 
 type ObserveSummary struct{ Creates, Updates, Unchanged, Quarantined, Unresolved, NonCandidates, Retained int }
 
-func ObserveShared(ctx context.Context, local, remote client.Reader, pins ObservePins) (ObserveSummary, error) {
-	return observeShared(ctx, local, remote, pins, nil)
+// ObserveShared plans the pinned sites as the shared write would, without
+// writing. It reads the served schema as the write does, so it plans Device
+// addresses exactly when the write would, and fails where the write would
+// hold for an unqualified DeviceClaim schema.
+func ObserveShared(ctx context.Context, local, remote client.Reader, pins ObservePins, schema ClaimSchemaChecker) (ObserveSummary, error) {
+	return observeShared(ctx, local, remote, pins, nil, schema)
 }
 
-func observeShared(ctx context.Context, local, remote client.Reader, pins ObservePins, transport *http.Client) (ObserveSummary, error) {
-	observation, err := readShared(ctx, local, remote, pins, transport, nil)
+func observeShared(ctx context.Context, local, remote client.Reader, pins ObservePins, transport *http.Client, schema ClaimSchemaChecker) (ObserveSummary, error) {
+	addresses, err := checkWriteSchema(ctx, schema)
+	if err != nil {
+		return ObserveSummary{}, fmt.Errorf("no Fleet writes until Fleet serves the DeviceClaim this release writes: %w", err)
+	}
+	observation, err := readShared(ctx, local, remote, pins, transport, nil, addresses)
 	if err != nil {
 		return ObserveSummary{}, err
 	}
@@ -66,7 +75,9 @@ type sharedObservation struct {
 	mapping *api.NetBoxMapping
 }
 
-func readShared(ctx context.Context, local, remote client.Reader, pins ObservePins, transport *http.Client, manager *NetBoxSourceReconciler) (*sharedObservation, error) {
+// readShared reads one pinned-site observation. addresses is what
+// checkWriteSchema reported: whether Fleet serves Device.spec.addresses.
+func readShared(ctx context.Context, local, remote client.Reader, pins ObservePins, transport *http.Client, manager *NetBoxSourceReconciler, addresses bool) (*sharedObservation, error) {
 	var source api.NetBoxSource
 	if local.Get(ctx, pins.Source, &source) != nil || !pins.matches(&source) {
 		return nil, errors.New("source unavailable or outside pinned scope")
@@ -94,11 +105,11 @@ func readShared(ctx context.Context, local, remote client.Reader, pins ObservePi
 	if err != nil {
 		return nil, errors.New("source configuration invalid")
 	}
-	var addresses netbox.Addresses
+	var interfaces netbox.Addresses
 	if mapping.Spec.BMC != nil {
-		addresses = netbox.Addresses{BMCInterfaceNames: mapping.Spec.BMC.InterfaceNames, HostRoles: mapping.Spec.BMC.RoleSlugs}
+		interfaces = netbox.Addresses{BMCInterfaceNames: mapping.Spec.BMC.InterfaceNames, HostRoles: mapping.Spec.BMC.RoleSlugs}
 	}
-	snapshot, err := reader.ObserveSites(ctx, pins.Sites, pins.Schema, addresses, time.Now())
+	snapshot, err := reader.ObserveSites(ctx, pins.Sites, pins.Schema, interfaces, time.Now())
 	if manager != nil && errors.Is(err, netbox.ErrCredentialsRejected) {
 		manager.rememberRejected(pins.Source, source.Generation, token, max(rejectedCredentialsInterval, interval(source)))
 		return nil, netbox.ErrCredentialsRejected
@@ -124,5 +135,5 @@ func readShared(ctx context.Context, local, remote client.Reader, pins ObservePi
 	// The source's reserved names name the records not yet observed, so an
 	// observation previews the names a write would use.
 	reserved := plan.Unobserved(reservations(fresh.Status.ReservedNames), pins.System, existing)
-	return &sharedObservation{plan.Input{SharedOrdinaryCreates: true, System: pins.System, Namespace: pins.Target, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing, Held: held, Reserved: reserved}, &fresh, mapping}, nil
+	return &sharedObservation{plan.Input{SharedOrdinaryCreates: true, System: pins.System, Namespace: pins.Target, Snapshot: snapshot, Mapping: mapping.Spec, Existing: existing, Held: held, Reserved: reserved, DeviceAddresses: addresses}, &fresh, mapping}, nil
 }

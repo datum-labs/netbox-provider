@@ -45,7 +45,7 @@ func newSharedObserveCommand() *cobra.Command {
 		if err != nil {
 			return errors.New("cannot initialize Fleet reader")
 		}
-		summary, err := controller.ObserveShared(cmd.Context(), local, remote, pins)
+		summary, err := controller.ObserveShared(cmd.Context(), local, remote, pins, schema)
 		if err != nil {
 			return err
 		}

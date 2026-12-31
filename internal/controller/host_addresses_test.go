@@ -171,4 +171,39 @@ var _ = Describe("Host addresses", func() {
 		Expect(device(h).Object["spec"]).To(HaveKeyWithValue("addresses", Equal(want)))
 		expectSettled(h, 3*time.Hour)
 	})
+
+	// observe-shared-physical previews the shared write. It reads the served
+	// schema as the write does, so once the write has stored a server's
+	// addresses the preview plans them too, and finds nothing to write.
+	It("are planned by the shared observation as the shared write wrote them", func() {
+		h := pinnedSitesHarness(1, 2)
+		// As NetBox does, return an interface for the site of its device.
+		h.server.ScopeThroughDevices()
+		h.server.Set(netbox.CollectionDevices, 1002, "role", map[string]any{"id": float64(7), "slug": "server"})
+		h.server.Set(netbox.CollectionDevices, 1002, "primary_ip4", map[string]any{"id": float64(9300), "address": "203.0.113.30/24"})
+		h.server.Add(netbox.CollectionInterfaces, map[string]any{"id": float64(2300), "device": map[string]any{"id": float64(1002)}, "name": "eth0", "type": map[string]any{"value": "1000base-t"}})
+		h.server.Add(netbox.CollectionIPAddresses, map[string]any{
+			"id": float64(9300), "address": "203.0.113.30/24", "status": map[string]any{"value": "active"},
+			"assigned_object_type": netbox.ObjectTypeInterface, "assigned_object_id": float64(2300),
+		})
+		pins, mappingRV := pinSites(h)
+		h.r.SharedWrite = &SharedWrite{ObservePins: pins, Generation: h.source().Generation, MappingRV: mappingRV}
+
+		_, err := h.reconcile()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(condition(h.source(), ConditionApplied).Reason).To(Equal(ReasonApplied), "%+v", h.source().Status.Records)
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(fleet.GVK(fleet.KindDevice))
+		name := h.named(fleet.KindDevice, plan.SourceKey{Source: testSystem, Type: plan.TypeDevice, ID: "1002"})
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.namespace, Name: name}, obj)).To(Succeed())
+		Expect(obj.Object["spec"]).To(HaveKeyWithValue("addresses", Equal([]any{
+			map[string]any{"address": "203.0.113.30/24", "family": "IPv4", "interface": "eth0", "primary": true},
+		})), "the shared write stores the server's address")
+
+		summary, err := observeShared(ctx, k8sClient, h.r.Fleet, pins, h.server.Client(), h.r.ClaimSchema)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(summary.Creates).To(BeZero())
+		Expect(summary.Updates).To(BeZero(), "the stored addresses are what the observation plans")
+		Expect(summary.Unchanged).To(BeNumerically(">", 0))
+	})
 })
