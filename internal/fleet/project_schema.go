@@ -74,6 +74,13 @@ const (
 	// HostAddressesUUIDCompletionProjectSchema is HostAddressesProjectSchema
 	// with the Device UUID completion patch.
 	HostAddressesUUIDCompletionProjectSchema = "482fae4f349f9d95ef34b6705533bc71098ca0f0083827deb6ff349432d6a82e"
+	// ObservedSpecProjectSchema is Fleet main at 888a5ee9, the merge of
+	// datum-cloud/fleet#1132: Device status also records the spec its
+	// conditions were computed against, which this controller does not write.
+	ObservedSpecProjectSchema = "eff7134176ac884329445068c164f34c5f2a47285e078e232efcc774606ecd31"
+	// ObservedSpecUUIDCompletionProjectSchema is ObservedSpecProjectSchema
+	// with the Device UUID completion patch.
+	ObservedSpecUUIDCompletionProjectSchema = "e0bdd2aee751e88291ebeffb45b7e8b738328e6e095c6d9cd1749ebdb6a673c6"
 )
 
 const documentPath = "openapi/v3/apis/" + Group + "/" + Version
@@ -101,6 +108,8 @@ var reviewedPins = map[string][2]string{
 	ExternalWorkloadUUIDCompletionProjectSchema: {"91e6573f442e88992010676d624849c406fd1e1de6115299ee8c816e927228fd", kubernetesMetadata},
 	HostAddressesProjectSchema:                  {"858931e37fc0ad7591a0ff1b2a6645f7a8a6ad9cb91f058efe1c163a11d5281d", kubernetesMetadata},
 	HostAddressesUUIDCompletionProjectSchema:    {"c0156051be66ebe811f27254f2c380b943ba3e24ca6003b6a2138abcff38e9dd", kubernetesMetadata},
+	ObservedSpecProjectSchema:                   {"55f009e63e8b6b7c699f647cea4f0ada9823863a4c7c90a6b1f76376695ccbfa", kubernetesMetadata},
+	ObservedSpecUUIDCompletionProjectSchema:     {"5a445d868b0b8ea792b76f2183a66954f9f755f7b8ff6dcf8f59758353085441", kubernetesMetadata},
 }
 
 type ProjectSchema struct {

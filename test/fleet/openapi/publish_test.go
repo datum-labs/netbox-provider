@@ -36,6 +36,8 @@ var pins = []struct {
 	{fleet.ExternalWorkloadUUIDCompletionProjectSchema, "external-workload", true},
 	{fleet.HostAddressesProjectSchema, "host-addresses", false},
 	{fleet.HostAddressesUUIDCompletionProjectSchema, "host-addresses", true},
+	{fleet.ObservedSpecProjectSchema, "observed-spec", false},
+	{fleet.ObservedSpecUUIDCompletionProjectSchema, "observed-spec", true},
 }
 
 // claimModel lists the pins whose document serves a DeviceClaim that names
@@ -48,12 +50,14 @@ var claimModel = map[string]bool{
 	fleet.RAIDDriveProjectSchema: true, fleet.RAIDDriveUUIDCompletionProjectSchema: true,
 	fleet.ExternalWorkloadProjectSchema: true, fleet.ExternalWorkloadUUIDCompletionProjectSchema: true,
 	fleet.HostAddressesProjectSchema: true, fleet.HostAddressesUUIDCompletionProjectSchema: true,
+	fleet.ObservedSpecProjectSchema: true, fleet.ObservedSpecUUIDCompletionProjectSchema: true,
 }
 
-// hostAddresses lists the pins whose document serves Device.spec.addresses.
+// hostAddresses lists the pins whose documents serve Device.spec.addresses.
 // Addresses are planned only under these.
 var hostAddresses = map[string]bool{
 	fleet.HostAddressesProjectSchema: true, fleet.HostAddressesUUIDCompletionProjectSchema: true,
+	fleet.ObservedSpecProjectSchema: true, fleet.ObservedSpecUUIDCompletionProjectSchema: true,
 }
 
 // Each document qualifies under its own pin and no other.

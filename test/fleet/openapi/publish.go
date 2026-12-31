@@ -34,6 +34,7 @@ var manifests = map[string][2]string{
 	"raid-drive":        {"fleet-main-fa212a15.yaml", "77f485d4b29caeaef10b5048bde4493254d75dc0e62045e48de41524f3cb8404"},
 	"external-workload": {"fleet-pr-954-35589b92.yaml", "d03794eed41639aaf4740420f94a9320b383a5f06fad30ee0940c4fb4609b04e"},
 	"host-addresses":    {"fleet-main-014d231e.yaml", "a9124251bb3ccd6bdf0ae964308247daf6fcaa73e3c80f2c989d5e82e078d377"},
+	"observed-spec":     {"fleet-main-888a5ee9.yaml", "a284fd8720f515e95f5fc278fb700581da9ff575ecb0d1e46a045f7b500535e7"},
 }
 
 const uuidCompletionPath = "device-uuid-completion.patch.json"
@@ -115,7 +116,7 @@ func uuidCompletionPatch() jsonpatch.Patch {
 }
 
 func main() {
-	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model, inventory-size, zero-u-side, raid-drive, external-workload or host-addresses")
+	release := flag.String("manifest", "v0.0.4", "the reviewed manifest to build from: v0.0.4, claim-model, inventory-size, zero-u-side, raid-drive, external-workload, host-addresses or observed-spec")
 	uuidCompletion := flag.Bool("uuid-completion", false, "apply the Device UUID completion patch")
 	digests := flag.Bool("digests", false, "print the document's combined, inventory and metadata digests instead of the document")
 	crds := flag.String("crds", "", "print the digests of the document Fleet serves for this file of CustomResourceDefinitions, patches already applied")
